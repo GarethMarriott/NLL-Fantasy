@@ -8,7 +8,7 @@ from django.urls import reverse
 from unittest.mock import patch
 
 from .draft_history import archive_draft, archive_rookie_draft
-from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team, WaiverClaim, Week
+from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team, Trade, WaiverClaim, Week
 from .tasks import create_future_rookie_picks, create_rookie_draft
 from .tasks import send_password_reset_email
 from .tasks import fetch_nll_stats_task
@@ -17,6 +17,20 @@ from .tasks import unlock_rosters_and_process_transactions
 
 
 class RosterSeasonTests(TestCase):
+	def test_unprocessed_accepted_trade_keeps_rosters_locked(self):
+		user = get_user_model().objects.create_user(username="invalid-trade-owner")
+		league = League.objects.create(name="Trade League", commissioner=user, season=2027, league_type="redraft")
+		first_team = Team.objects.create(name="First Trade Team", league=league, season_year=2027)
+		second_team = Team.objects.create(name="Second Trade Team", league=league, season_year=2027)
+		Trade.objects.create(league=league, proposing_team=first_team, receiving_team=second_team, status=Trade.Status.ACCEPTED)
+		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)), patch.object(unlock_rosters_and_process_transactions, "retry", side_effect=RuntimeError("retry")):
+			with self.assertRaisesRegex(RuntimeError, "retry"):
+				unlock_rosters_and_process_transactions.run()
+		week.refresh_from_db()
+		self.assertIsNone(week.waivers_processed_at)
+
 	def test_locked_player_add_routes_to_waivers(self):
 		user = get_user_model().objects.create_user(username="locked-owner")
 		league = League.objects.create(name="Locked League", commissioner=user, season=2027, league_type="redraft", use_waivers=True)

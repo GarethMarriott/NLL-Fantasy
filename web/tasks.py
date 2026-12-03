@@ -106,7 +106,7 @@ def cleanup_old_sessions():
 def unlock_rosters_and_process_transactions(self):
     """Process waivers and trades before opening rosters for the next week."""
     from django.core.management import call_command
-    from web.models import League, Week
+    from web.models import League, Trade, WaiverClaim, Week
     
     now = timezone.now()
     pacific_now = now.astimezone(ZoneInfo('America/Los_Angeles'))
@@ -124,8 +124,13 @@ def unlock_rosters_and_process_transactions(self):
             if not weeks:
                 return "No weeks to unlock"
             call_command('process_waivers')
+            seasons = {week.season for week in weeks}
+            active_leagues = League.objects.filter(is_active=True, status='active', season__in=seasons)
+            if (WaiverClaim.objects.filter(league__in=active_leagues, status=WaiverClaim.Status.PENDING).exists()
+                    or Trade.objects.filter(league__in=active_leagues, status=Trade.Status.ACCEPTED, executed_at__isnull=True).exists()):
+                raise RuntimeError('Pending transactions remain after waiver processing')
             Week.objects.filter(pk__in=[week.pk for week in weeks]).update(waivers_processed_at=timezone.now())
-            for season in {week.season for week in weeks}:
+            for season in seasons:
                 update_current_week_for_season(season)
         return f"Processed waivers and opened rosters for {len(weeks)} week(s)"
     
