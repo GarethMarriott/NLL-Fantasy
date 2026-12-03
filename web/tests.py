@@ -958,6 +958,31 @@ class LeagueAutoSelectionTests(TestCase):
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(self.client.session["selected_league_id"], self.league.id)
 
+	def test_matchups_start_collapsed_and_show_goalies_under_defence(self):
+		from bs4 import BeautifulSoup
+		team = Team.objects.get(name="Auto Select Team")
+		Team.objects.create(name="Opponent Team", league=self.league, season_year=self.league.season)
+		Week.objects.create(season=self.league.season, week_number=1, start_date=date(self.league.season - 1, 11, 27), end_date=date(self.league.season - 1, 11, 29))
+		goalie = Player.objects.create(first_name="Goalie", last_name="Example", position=Player.Position.GOALIE)
+		Roster.objects.create(league=self.league, team=team, player=goalie, season=self.league.season, week_added=1)
+		for number in range(7):
+			player = Player.objects.create(first_name=f"Forward{number}", last_name="Example", position=Player.Position.OFFENCE)
+			Roster.objects.create(league=self.league, team=team, player=player, season=self.league.season, week_added=1)
+
+		response = self.client.get(reverse("matchups"), {"week": 1})
+		self.assertEqual(response.status_code, 200)
+		soup = BeautifulSoup(response.content, "html.parser")
+		matchup = soup.select_one("details.group")
+		self.assertIsNotNone(matchup)
+		self.assertFalse(matchup.has_attr("open"))
+		self.assertIn("Auto Select Team", matchup.summary.get_text())
+		self.assertIn("Opponent Team", matchup.summary.get_text())
+		self.assertNotIn("Goalie", [heading.get_text(strip=True) for heading in matchup.find_all("h5")])
+		defence = next(heading.parent for heading in matchup.find_all("h5") if heading.get_text(strip=True) == "Defence" and "Example, Goalie" in heading.parent.get_text())
+		self.assertIn("Example, Goalie", defence.get_text())
+		for number in range(7):
+			self.assertIn(f"Example, Forward{number}", matchup.get_text())
+
 	def test_standings_auto_selects_the_users_league(self):
 		response = self.client.get(reverse("standings"))
 

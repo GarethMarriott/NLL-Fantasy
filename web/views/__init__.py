@@ -3732,9 +3732,9 @@ def matchups(request):
             week_total = sum(x[0] for x in offense_scores[:league.bestball_starters_offense]) + sum(x[0] for x in defense_and_goalie_scores[:league.bestball_starters_defense])
         
         team_rosters[team.id] = {
-            "offence_slots": offence_slots,
-            "defence_slots": defence_slots,
-            "goalie_slots": goalie_slots,
+            "offence_slots": offence_slots + offence_pool[6:],
+            "defence_slots": defence_slots + defence_pool[6:],
+            "goalie_slots": goalie_slots + players_by_position["G"][2:],
         }
         team_totals[team.id] = week_total
 

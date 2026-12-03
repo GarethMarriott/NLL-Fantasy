@@ -50,8 +50,9 @@
           
           {% for game in selected_week.games %}
             <div class="mb-6 border border-gray-300 rounded-lg bg-white shadow-sm overflow-hidden">
+              <details class="group">
               {# Matchup Header #}
-              <div class="p-4">
+              <summary class="p-4 cursor-pointer list-none" aria-label="Toggle matchup players">
                 <div class="grid grid-cols-2 gap-6">
                   {# Home Team Summary #}
                   <div class="flex flex-col items-start">
@@ -106,7 +107,8 @@
                 {% if not game.home or not game.away %}
                 <div class="text-center mt-2 text-gray-400 text-sm">Pending results from previous week</div>
                 {% endif %}
-              </div>
+                <div class="text-center mt-2 text-gray-500" aria-hidden="true"><span class="inline-block h-2 w-2 border-b-2 border-r-2 border-current rotate-45 group-open:-rotate-135"></span></div>
+              </summary>
               
               {# Matchup Details - Initially Hidden #}
               {% if game.home and game.away %}
@@ -144,21 +146,12 @@
                             <div class="text-xs text-gray-400">Empty slot</div>
                           {% endif %}
                         {% endfor %}
-                      </div>
-                    </div>
-                    
-                    {# Goalie Section #}
-                    <div class="mb-3">
-                      <h5 class="font-semibold mb-2 text-purple-700 text-sm">Goalie</h5>
-                      <div class="space-y-1">
                         {% for slot in game.home_roster.goalie_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-purple-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %} #{{ slot.player.number }}</button>
                               <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
-                          {% else %}
-                            <div class="text-xs text-gray-400">Empty slot</div>
                           {% endif %}
                         {% endfor %}
                       </div>
@@ -205,21 +198,12 @@
                             <div class="text-xs text-gray-400">Empty slot</div>
                           {% endif %}
                         {% endfor %}
-                      </div>
-                    </div>
-                    
-                    {# Goalie Section #}
-                    <div class="mb-3">
-                      <h5 class="font-semibold mb-2 text-purple-700 text-sm">Goalie</h5>
-                      <div class="space-y-1">
                         {% for slot in game.away_roster.goalie_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-purple-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %} #{{ slot.player.number }}</button>
                               <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
-                          {% else %}
-                            <div class="text-xs text-gray-400">Empty slot</div>
                           {% endif %}
                         {% endfor %}
                       </div>
@@ -238,6 +222,7 @@
                   <p class="text-sm">This matchup will be determined pending the results from previous week(s).</p>
                 </div>
               {% endif %}
+              </details>
             </div>
           {% endfor %}
         </section>
