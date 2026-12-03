@@ -167,6 +167,44 @@ class PasswordResetEmailTests(TestCase):
 				send_password_reset_email.run(user.id, "uid", "token")
 
 
+class AdminPasswordTests(TestCase):
+	def test_login_does_not_offer_email_password_reset(self):
+		response = self.client.get(reverse("login"))
+		self.assertNotContains(response, "Forgot your password?")
+
+	def test_admin_can_change_user_password(self):
+		admin = get_user_model().objects.create_superuser(username="test-admin", password="old-admin-password")
+		user = get_user_model().objects.create_user(username="test-user", password="old-user-password")
+		self.client.force_login(admin)
+		url = reverse("fantasy_admin:auth_user_password_change", args=[user.pk])
+		response = self.client.get(reverse("fantasy_admin:auth_user_change", args=[user.pk]))
+		self.assertContains(response, 'href="../password/"')
+		response = self.client.post(url, {"password1": "New-secure-password-2027!", "password2": "New-secure-password-2027!"})
+		self.assertEqual(response.status_code, 302)
+		user.refresh_from_db()
+		self.assertTrue(user.check_password("New-secure-password-2027!"))
+		self.assertNotEqual(user.password, "New-secure-password-2027!")
+
+	def test_regular_user_cannot_change_another_password_in_admin(self):
+		user = get_user_model().objects.create_user(username="regular-user", password="test-password")
+		target = get_user_model().objects.create_user(username="target-user", password="old-target-password")
+		self.client.force_login(user)
+		url = reverse("fantasy_admin:auth_user_password_change", args=[target.pk])
+		self.client.post(url, {"password1": "New-secure-password-2027!", "password2": "New-secure-password-2027!"})
+		target.refresh_from_db()
+		self.assertTrue(target.check_password("old-target-password"))
+
+	def test_staff_without_user_permission_cannot_change_password(self):
+		staff = get_user_model().objects.create_user(username="limited-staff", password="test-password", is_staff=True)
+		target = get_user_model().objects.create_user(username="staff-target", password="old-target-password")
+		self.client.force_login(staff)
+		url = reverse("fantasy_admin:auth_user_password_change", args=[target.pk])
+		response = self.client.post(url, {"password1": "New-secure-password-2027!", "password2": "New-secure-password-2027!"})
+		self.assertEqual(response.status_code, 403)
+		target.refresh_from_db()
+		self.assertTrue(target.check_password("old-target-password"))
+
+
 class RegistrationTests(TestCase):
 	def test_registration_page_reminds_users_to_save_credentials(self):
 		response = self.client.get(reverse("register"))

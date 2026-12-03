@@ -1,4 +1,6 @@
 from django.contrib import admin, messages
+from django.contrib.auth import get_user_model
+from django.contrib.auth.admin import UserAdmin
 from django.shortcuts import render, redirect
 from django.urls import path
 from django.utils import timezone
@@ -13,6 +15,7 @@ from django.contrib import admin
 from .admin_site import FantasyAdminSite
 
 admin_site = FantasyAdminSite(name="fantasy_admin")
+admin_site.register(get_user_model(), UserAdmin)
 
 
 @admin.register(Player, site=admin_site)
