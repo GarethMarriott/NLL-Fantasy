@@ -1167,11 +1167,11 @@ def assign_player(request, team_id):
     
     # Rosters are locked if: we have an unlocked week AND it's a future week (not current)
     # i.e., if the next unlocked week is different from the current week
-    rosters_are_locked = next_unlocked_week and (not current_week or next_unlocked_week.week_number > current_week.week_number)
+    rosters_are_locked = not next_unlocked_week
     
     # If rosters are locked and waivers are enabled, redirect to waiver claim process
     # EXCEPT for drop actions, which should always be allowed
-    if not offseason_roster_moves_open and rosters_are_locked and action != "drop" and not is_ir_move:
+    if not offseason_roster_moves_open and rosters_are_locked and use_waivers and action in {"add", "swap"}:
         # Redirect to waiver claim submission instead
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
             return JsonResponse({
@@ -1181,7 +1181,7 @@ def assign_player(request, team_id):
         return redirect('submit_waiver_claim', team_id=team_id)
     
     # If rosters are locked and waivers are NOT enabled, prevent any roster moves (except drops)
-    if not offseason_roster_moves_open and rosters_are_locked and not use_waivers and action != "drop" and not is_ir_move:
+    if not offseason_roster_moves_open and rosters_are_locked:
         error_msg = "Roster Moves not Allowed While Rosters are Locked"
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
             return JsonResponse({'success': False, 'error': error_msg}, status=400)
@@ -2280,20 +2280,11 @@ def accept_trade(request, trade_id):
     
     # Check if rosters are currently locked (games in progress for any week)
     # A week is considered "active" if games have started but next week hasn't unlocked yet
-    league_season = trade.league.created_at.year if trade.league.created_at else timezone.now().year
-    
-    # Check if ANY week is currently active (roster_lock_time <= now < roster_unlock_time)
-    any_week_active = Week.objects.filter(
-        season=league_season,
-        roster_lock_time__lte=timezone.now(),
-        roster_unlock_time__gt=timezone.now()
-    ).exists()
-    
-    is_locked = any_week_active
+    is_locked = not trade.receiving_team.can_make_roster_changes()[0]
     
     import logging
     logger = logging.getLogger(__name__)
-    logger.info(f"Trade {trade.id}: any_week_active={any_week_active}, is_locked={is_locked}")
+    logger.info(f"Trade {trade.id}: is_locked={is_locked}")
     
     # Update trade status
     if is_locked:
@@ -5234,6 +5225,7 @@ def team_settings(request, team_id):
 
 @login_required
 @login_required
+@transaction.atomic
 def submit_waiver_claim(request, team_id):
     """Submit a waiver claim for a player"""
     if request.method != 'POST':
@@ -5301,9 +5293,12 @@ def submit_waiver_claim(request, team_id):
             pass
     
     # Get current week
-    current_week = Week.objects.order_by('-season', '-week_number').first()
-    if not current_week:
-        messages.error(request, "No active week found.")
+    current_week = Week.objects.select_for_update().filter(
+        season=team.league.season,
+        roster_lock_time__lte=timezone.now(),
+    ).order_by('-roster_lock_time').first()
+    if not current_week or current_week.waivers_processed_at:
+        messages.error(request, "Waiver claims are only available while rosters are locked.")
         return redirect('team_detail', team_id=team.id)
     
     # Calculate waiver priority (based on reverse standings - worst team gets priority 1)
@@ -6300,9 +6295,12 @@ def make_draft_pick(request, draft_id):
                 )
                 # Auto-assign to starter slot if traditional league
                 auto_assign_to_starter_slot(draft_roster)
+            draft.league.draft_locked = False
+            update_fields = ['draft_locked']
             if draft.draft_type == Draft.DraftType.STARTUP:
                 draft.league.startup_draft_completed = True
-                draft.league.save(update_fields=['startup_draft_completed'])
+                update_fields.append('startup_draft_completed')
+            draft.league.save(update_fields=update_fields)
             post_league_message(draft.league, "[Draft] Completed. All players have been added to rosters.")
             messages.success(request, f"You selected {player.first_name} {player.last_name}!")
     else:

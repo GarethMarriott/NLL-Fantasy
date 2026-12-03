@@ -376,7 +376,7 @@ class Team(models.Model):
         if not self.league:
             return True, "No league restrictions", None
         
-        league_season = self.league.created_at.year
+        league_season = self.league.season
         
         # If a specific week was provided, check if it's locked
         if week:
@@ -764,6 +764,7 @@ class Week(models.Model):
         null=True, blank=True,
         help_text="When rosters unlock (Tuesday 9am PT of same week - only unlocked until first game)"
     )
+    waivers_processed_at = models.DateTimeField(null=True, blank=True)
     
     is_playoff = models.BooleanField(
         default=False,
@@ -802,35 +803,14 @@ class Week(models.Model):
         
         now = timezone.now()
         
-        # If lock/unlock times aren't set, fall back to old behavior (start_date based)
-        if not self.roster_lock_time or not self.roster_unlock_time:
-            if self.start_date <= now.date():
-                return True
-            return False
-        
-        # Rule 1: Once this week's first game starts, it stays locked permanently
-        if now >= self.roster_lock_time:
+        if self.roster_lock_time and now >= self.roster_lock_time:
             return True
-        
-        # Rule 2: Check if ANY week is currently active (first game started, but not past next week's unlock)
-        # If any week is active, ALL weeks are locked
-        league_season = self.season if hasattr(self, 'season') else self.start_date.year
-        any_week_active = Week.objects.filter(
-            season=league_season,
-            roster_lock_time__lte=now,     # This week's games have started
-            roster_unlock_time__gt=now     # But we're not yet at next week's unlock time
-        ).exclude(id=self.id).exists()     # Exclude this week (we already checked above)
-        
-        if any_week_active:
+        if not self.roster_lock_time and self.start_date <= now.date():
             return True
-        
-        # Rule 3: No active weeks - check if this specific week's unlock window is open
-        # (between Tuesday 9 AM and Friday first game)
-        if self.roster_unlock_time <= now < self.roster_lock_time:
-            return False
-        
-        # Before unlock_time: week is locked (future week hasn't opened yet)
-        return True
+        last_locked_week = Week.objects.filter(
+            season=self.season, roster_lock_time__lte=now,
+        ).order_by('-roster_lock_time').first()
+        return bool(last_locked_week and not last_locked_week.waivers_processed_at)
 
 
 

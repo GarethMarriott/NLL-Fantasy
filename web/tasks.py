@@ -5,6 +5,7 @@ from django.contrib.sessions.models import Session
 from django.db import transaction
 from django.db.models import Q
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 import logging
 import sys
 
@@ -103,61 +104,30 @@ def cleanup_old_sessions():
 
 @shared_task(name='web.tasks.unlock_rosters_and_process_transactions', bind=True, max_retries=3)
 def unlock_rosters_and_process_transactions(self):
-    """
-    Unlock rosters (Tuesday 9am PT) and execute pending waivers/trades atomically.
-    Called automatically at Tuesday 9am PT via Celery Beat schedule.
-    
-    Executes in sequence:
-    1. Unlock rosters for weeks
-    2. Process pending waiver claims
-    3. Process pending accepted trades
-    4. Update current_week to next week
-    
-    All steps execute together or task retries.
-    Uses the process_waivers management command to ensure consistency.
-    """
+    """Process waivers and trades before opening rosters for the next week."""
     from django.core.management import call_command
-    from web.models import Week, League
+    from web.models import League, Week
     
     now = timezone.now()
+    pacific_now = now.astimezone(ZoneInfo('America/Los_Angeles'))
+    if pacific_now.weekday() != 1 or pacific_now.hour < 9:
+        return "Waivers are processed on Tuesday after 9 AM Pacific"
     
     try:
-        # Find weeks where we're currently in the unlocked window
-        # (unlock_time has passed AND lock_time hasn't occurred yet)
-        weeks = Week.objects.filter(
-            roster_unlock_time__lte=now,
-            roster_lock_time__gt=now
-        )
-        
-        if not weeks.exists():
-            logger.info("No weeks found in unlocked window")
-            return "No weeks to unlock"
-        
-        weeks_updated = 0
-        for week in weeks:
-            logger.info(f"[UNLOCK SEQUENCE START] Week {week.week_number}, Season {week.season}")
-            
-            try:
-                # Step 1: Process waivers and trades (critical - must succeed)
-                logger.info(f"[STEP 1] Processing waiver claims and trades for Week {week.week_number}...")
-                call_command('process_waivers')
-                logger.info(f"[STEP 1 SUCCESS] Processed waivers and trades")
-                
-                # Step 2: Update league current_week to next week (critical - must succeed)
-                logger.info(f"[STEP 2] Updating current week for Season {week.season}...")
-                updated_count = update_current_week_for_season(week.season)
-                logger.info(f"[STEP 2 SUCCESS] Updated current week for {updated_count} leagues")
-                
-                logger.info(f"[UNLOCK SEQUENCE COMPLETE] Week {week.week_number} rosters unlocked, waivers processed, current_week updated")
-                weeks_updated += 1
-                
-            except Exception as e:
-                logger.error(f"[UNLOCK SEQUENCE FAILED] Week {week.week_number}: {str(e)}")
-                raise  # Re-raise to trigger task retry
-        
-        success_msg = f"Successfully completed unlock sequence for {weeks_updated} week(s): roster unlock + waivers + trades + current_week update"
-        logger.info(f"[ALL SEQUENCES COMPLETE] {success_msg}")
-        return success_msg
+        with transaction.atomic():
+            weeks = list(Week.objects.select_for_update().filter(
+                season__in=League.objects.filter(is_active=True, status='active').values('season'),
+                roster_lock_time__lte=now,
+                end_date__lt=pacific_now.date(),
+                waivers_processed_at__isnull=True,
+            ))
+            if not weeks:
+                return "No weeks to unlock"
+            call_command('process_waivers')
+            Week.objects.filter(pk__in=[week.pk for week in weeks]).update(waivers_processed_at=timezone.now())
+            for season in {week.season for week in weeks}:
+                update_current_week_for_season(season)
+        return f"Processed waivers and opened rosters for {len(weeks)} week(s)"
     
     except Exception as e:
         logger.error(f"[UNLOCK TASK ERROR] Error in unlock sequence: {str(e)}")
@@ -178,16 +148,16 @@ def update_current_week_for_season(season):
     from web.models import League, Week
     
     try:
-        leagues = League.objects.filter(created_at__year=season, is_active=True)
+        leagues = League.objects.filter(season=season, is_active=True)
         updated_count = 0
         
         for league in leagues:
             # Find the next unlocked week (most recent with unlock_time passed)
             now = timezone.now()
-            next_week = Week.objects.filter(
+            next_week = next((week for week in Week.objects.filter(
                 season=season,
-                roster_unlock_time__lte=now
-            ).order_by('-week_number').first()
+                end_date__gte=now.date(),
+            ).order_by('week_number') if not week.is_locked()), None)
             
             if next_week:
                 league.current_week = next_week

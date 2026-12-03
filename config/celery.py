@@ -15,11 +15,6 @@ app.autodiscover_tasks()
 
 # Celery Beat Schedule (Periodic Tasks)
 app.conf.beat_schedule = {
-    'unlock-rosters-tuesday-9am-PT': {
-        'task': 'web.tasks.unlock_rosters_and_process_transactions',
-        'schedule': crontab(day_of_week='tue', hour=16, minute=0),  # Tuesday 9am PT = Tuesday 4pm UTC (PDT; UTC-7 during DST, UTC-8 during standard time)
-        # Includes: roster unlock + waiver processing + trade processing + current_week update (all atomic)
-    },
     'auto-complete-seasons-tuesday-8am-PT': {
         'task': 'web.tasks.auto_complete_seasons',
         'schedule': crontab(day_of_week='tue', hour=15, minute=0),  # Tuesday 8am PT = Tuesday 3pm UTC

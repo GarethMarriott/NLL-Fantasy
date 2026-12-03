@@ -14,7 +14,7 @@ class Command(BaseCommand):
             {
                 'name': 'unlock-rosters-tuesday-9am-PT',
                 'task': 'web.tasks.unlock_rosters_and_process_transactions',
-                'crontab': {'day_of_week': 'tue', 'hour': 17, 'minute': 0},  # Tuesday 5pm UTC = Tuesday 9am PT
+                'crontab': {'day_of_week': 'tue', 'hour': 9, 'minute': 0, 'timezone': 'America/Los_Angeles'},
                 'description': 'Unlock rosters and process waivers/trades every Tuesday at 9am PT',
             },
             {

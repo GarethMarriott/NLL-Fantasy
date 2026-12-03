@@ -1,4 +1,4 @@
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from django.db import transaction
 from django.core.cache import cache
@@ -108,7 +108,7 @@ class Command(BaseCommand):
         league_id = options.get('league_id')
         
         # Get leagues with waivers enabled
-        leagues = League.objects.filter(use_waivers=True, is_active=True)
+        leagues = League.objects.filter(is_active=True, status='active')
         if league_id:
             leagues = leagues.filter(id=league_id)
         
@@ -125,13 +125,15 @@ class Command(BaseCommand):
             # Get current week - use the current year as season
             # IMPORTANT: When waivers process on Tuesday 9am, the previous week has ended
             # We need to find the week that just ended (end_date < today), not the upcoming week
-            current_year = timezone.now().year
+            current_year = league.season
             current_week = Week.objects.filter(
                 season=current_year,
                 end_date__lt=timezone.now().date()
             ).order_by('-week_number').first()
             
             if not current_week:
+                if WaiverClaim.objects.filter(league=league, status=WaiverClaim.Status.PENDING).exists() or Trade.objects.filter(league=league, status=Trade.Status.ACCEPTED, executed_at__isnull=True).exists():
+                    raise CommandError(f"No completed week found for pending transactions in {league.name}")
                 self.stdout.write(self.style.WARNING(f"  No current week found for {league.name}"))
                 continue
             
@@ -314,6 +316,7 @@ class Command(BaseCommand):
                     player=claim.player_to_add,
                     team=claim.team,
                     league=claim.league,
+                    season=claim.league.season,
                     week_added=next_week_number,
                     added_date=timezone.now().date()
                 )
@@ -359,13 +362,8 @@ class Command(BaseCommand):
                 return True
                 
         except Exception as e:
-            claim.status = WaiverClaim.Status.FAILED
-            claim.failure_reason = str(e)
-            claim.processed_at = timezone.now()
-            claim.save()
             logger.exception(f"Error processing waiver claim {claim.id}: {str(e)}")
-            self.stdout.write(self.style.ERROR(f"  ✗ {claim.team.name}: Error - {str(e)}"))
-            return False
+            raise
     
     def _process_trade(self, trade, current_week, next_week_number):
         """Process a single accepted trade"""
@@ -451,6 +449,7 @@ class Command(BaseCommand):
                         player=tp.player,
                         team=team2,
                         league=trade.league,
+                        season=trade.league.season,
                         week_added=next_week_number,
                         added_date=timezone.now().date()
                     )
@@ -473,6 +472,7 @@ class Command(BaseCommand):
                         player=tp.player,
                         team=team1,
                         league=trade.league,
+                        season=trade.league.season,
                         week_added=next_week_number,
                         added_date=timezone.now().date()
                     )
@@ -512,10 +512,5 @@ class Command(BaseCommand):
                 return True
                 
         except Exception as e:
-            trade.status = Trade.Status.FAILED
-            trade.failure_reason = str(e)
-            trade.processed_at = timezone.now()
-            trade.save()
             logger.exception(f"Error processing trade {trade.id}: {str(e)}")
-            self.stdout.write(self.style.ERROR(f"  ✗ Trade {trade.id}: Error - {str(e)}"))
-            return False
+            raise

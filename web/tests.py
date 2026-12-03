@@ -2,15 +2,113 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from io import StringIO
 from django.test import TestCase
 from django.urls import reverse
 from unittest.mock import patch
 
 from .draft_history import archive_draft, archive_rookie_draft
-from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team, Week
+from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team, WaiverClaim, Week
 from .tasks import create_future_rookie_picks, create_rookie_draft
 from .tasks import send_password_reset_email
 from .tasks import fetch_nll_stats_task
+from .tasks import update_current_week_for_season
+from .tasks import unlock_rosters_and_process_transactions
+
+
+class RosterSeasonTests(TestCase):
+	def test_locked_player_add_routes_to_waivers(self):
+		user = get_user_model().objects.create_user(username="locked-owner")
+		league = League.objects.create(name="Locked League", commissioner=user, season=2027, league_type="redraft", use_waivers=True)
+		team = Team.objects.create(name="Locked Team", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		player = Player.objects.create(first_name="Available", last_name="Player", position=Player.Position.OFFENCE)
+		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+		self.client.force_login(user)
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 11, 29, 12, tzinfo=timezone.utc)):
+			response = self.client.post(reverse("assign_player", args=[team.id]), {"action": "add", "player_id": player.id})
+			self.assertRedirects(response, reverse("submit_waiver_claim", args=[team.id]), fetch_redirect_response=False)
+			self.client.post(reverse("submit_waiver_claim", args=[team.id]), {"player_id": player.id})
+		self.assertTrue(WaiverClaim.objects.filter(team=team, player_to_add=player, week=week, status=WaiverClaim.Status.PENDING).exists())
+		self.assertFalse(Roster.objects.filter(team=team, player=player).exists())
+
+	def test_schedule_import_uses_first_game_eastern_time(self):
+		from .management.commands.fetch_nll_stats import Command
+		week = Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 5, 3, tzinfo=timezone.utc))
+		data = {"schedule": [
+			{"season": 2027, "week": 2, "id": 1, "dt": "Dec 4, 2026 18:30:00", "home": "Halifax", "away": "Calgary"},
+			{"season": 2027, "week": 2, "id": 2, "dt": "Dec 4, 2026 20:00:00", "home": "Toronto", "away": "Buffalo"},
+		], "teams": []}
+		command = Command(stdout=StringIO())
+		command.process_schedule(data, 2027, None, False)
+		week.refresh_from_db()
+		self.assertEqual(week.roster_lock_time, datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+
+	def test_tuesday_processes_claim_before_opening_rosters(self):
+		user = get_user_model().objects.create_user(username="waiver-owner")
+		league = League.objects.create(name="Waiver League", commissioner=user, season=2027, league_type="redraft", use_waivers=True)
+		team = Team.objects.create(name="Waiver Team", league=league, season_year=2027, waiver_priority=1)
+		player = Player.objects.create(first_name="Waiver", last_name="Target", position=Player.Position.OFFENCE)
+		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		next_week = Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc), roster_unlock_time=datetime(2026, 12, 1, 17, tzinfo=timezone.utc))
+		claim = WaiverClaim.objects.create(league=league, team=team, player_to_add=player, week=week, priority=1)
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)):
+			self.assertTrue(next_week.is_locked())
+			unlock_rosters_and_process_transactions.run()
+			self.assertFalse(next_week.is_locked())
+			with patch("django.core.management.call_command") as command:
+				unlock_rosters_and_process_transactions.run()
+				command.assert_not_called()
+		claim.refresh_from_db()
+		self.assertEqual(claim.status, WaiverClaim.Status.SUCCESSFUL)
+		self.assertTrue(Roster.objects.filter(team=team, player=player, season=2027, week_added=2).exists())
+
+	def test_waivers_are_not_processed_before_tuesday_morning(self):
+		with patch("web.tasks.timezone.now", return_value=datetime(2026, 12, 1, 16, tzinfo=timezone.utc)), patch("django.core.management.call_command") as command:
+			unlock_rosters_and_process_transactions.run()
+			command.assert_not_called()
+
+	def test_failed_waiver_processing_does_not_open_rosters(self):
+		user = get_user_model().objects.create_user(username="failed-waiver-owner")
+		League.objects.create(name="Failed Waiver League", commissioner=user, season=2027)
+		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		with patch("web.tasks.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)), patch("django.core.management.call_command", side_effect=RuntimeError("waivers failed")), patch.object(unlock_rosters_and_process_transactions, "retry", side_effect=RuntimeError("retry")):
+			with self.assertRaisesRegex(RuntimeError, "retry"):
+				unlock_rosters_and_process_transactions.run()
+		week.refresh_from_db()
+		self.assertIsNone(week.waivers_processed_at)
+
+	def test_locked_week_stays_closed_until_waivers_finish(self):
+		first = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		next_week = Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)):
+			self.assertTrue(next_week.is_locked())
+			first.waivers_processed_at = datetime(2026, 12, 1, 17, 1, tzinfo=timezone.utc)
+			first.save(update_fields=["waivers_processed_at"])
+			self.assertFalse(next_week.is_locked())
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc)):
+			self.assertTrue(next_week.is_locked())
+
+	def test_roster_availability_uses_league_season(self):
+		user = get_user_model().objects.create_user(username="roster-season")
+		league = League.objects.create(name="Renewed League", commissioner=user, season=2027)
+		team = Team.objects.create(name="Renewed Team", league=league, season_year=2027)
+		Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_unlock_time=datetime(2026, 12, 1, 17, tzinfo=timezone.utc), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 2, 20, tzinfo=timezone.utc)):
+			self.assertTrue(team.can_make_roster_changes()[0])
+
+	def test_current_week_update_does_not_skip_to_future_weeks(self):
+		user = get_user_model().objects.create_user(username="week-season")
+		league = League.objects.create(name="Current Week League", commissioner=user, season=2027)
+		current_week = Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_unlock_time=datetime(2026, 12, 1, 17, tzinfo=timezone.utc), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+		Week.objects.create(season=2027, week_number=4, start_date=date(2026, 12, 18), end_date=date(2026, 12, 19), roster_unlock_time=datetime(2026, 12, 1, 17, tzinfo=timezone.utc), roster_lock_time=datetime(2026, 12, 18, 23, 30, tzinfo=timezone.utc))
+
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 2, 20, tzinfo=timezone.utc)):
+			update_current_week_for_season(2027)
+		league.refresh_from_db()
+		self.assertEqual(league.current_week_id, current_week.id)
 
 
 class StatsScheduleTests(TestCase):
@@ -471,7 +569,7 @@ class PlayersRookieTests(TestCase):
 class DraftRoomTests(TestCase):
 	def test_completed_redraft_roster_uses_league_season(self):
 		user = get_user_model().objects.create_user(username="season-drafter", password="test-password")
-		league = League.objects.create(name="2027 Redraft", commissioner=user, season=2027, league_type="redraft", roster_format="bestball")
+		league = League.objects.create(name="2027 Redraft", commissioner=user, season=2027, league_type="redraft", roster_format="bestball", draft_locked=True)
 		team = Team.objects.create(name="2027 Team", league=league, season_year=2027)
 		FantasyTeamOwner.objects.create(user=user, team=team)
 		draft = Draft.objects.create(league=league, is_active=True, total_rounds=1)
@@ -482,7 +580,9 @@ class DraftRoomTests(TestCase):
 
 		self.client.post(reverse("make_draft_pick", args=[draft.id]), {"player_id": player.id})
 		draft.refresh_from_db()
+		league.refresh_from_db()
 		self.assertTrue(draft.completed)
+		self.assertFalse(league.draft_locked)
 		self.assertTrue(Roster.objects.filter(team=team, player=player, season=2027).exists())
 		response = self.client.get(reverse("team_detail", args=[team.id]))
 		self.assertContains(response, "Player, Drafted")
