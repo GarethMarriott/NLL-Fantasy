@@ -213,8 +213,8 @@ def fetch_nll_stats_task():
     from django.core.management import call_command
     
     try:
-        # Get current season (year)
-        current_year = timezone.now().year
+        now = timezone.now()
+        current_year = now.year + (1 if now.month >= 11 else 0)
         
         logger.info(f"Starting NLL stats fetch for season {current_year}")
         

@@ -2454,6 +2454,7 @@ def players(request):
     seasons = Week.objects.values_list('season', flat=True).distinct().order_by('-season')
     if not selected_season and seasons:
         selected_season = str(seasons[0])
+    rookie_season = selected_league.season if selected_league else (seasons[0] if seasons else None)
 
     game_stats_queryset = PlayerGameStat.objects.select_related('game__week')
     if selected_season:
@@ -2472,8 +2473,7 @@ def players(request):
     
     # Apply position filter if selected
     if selected_position == "R":
-        # Filter for rookies only
-        qs = qs.filter(is_rookie=True)
+        qs = qs.filter(is_rookie=True, rookie_season=rookie_season) if rookie_season else qs.none()
     elif selected_position == "IR":
         # Filter for injured reserve players - will be done in post-processing
         # since is_on_injured_reserve is a property, not a database field
@@ -2783,6 +2783,7 @@ def players(request):
             "sort_dir": sort_dir,
             "search_query": search_query,
             "league": selected_league,
+            "rookie_season": rookie_season,
             "user_team": user_team,
             "user_roster_json": user_roster_json,
             "position_capacity_json": position_capacity_json,
@@ -2986,6 +2987,9 @@ def player_detail_modal(request, player_id):
         league = League.objects.filter(pk=league_id).first()
     if not league:
         league = League.objects.filter(pk=request.GET.get('league_id')).first()
+    if not league and request.user.is_authenticated:
+        league = League.objects.filter(pk=request.session.get('selected_league_id')).first()
+    rookie_season = league.season if league else Week.objects.order_by('-season').values_list('season', flat=True).first()
     game_stats = player.game_stats.select_related('game__week')
     available_seasons = list(
         game_stats.values_list('game__week__season', flat=True).distinct().order_by('-game__week__season')
@@ -3202,7 +3206,7 @@ def player_detail_modal(request, player_id):
             'draft_year': player.draft_year or 'Unknown',
             'birthdate': player.birthdate.strftime('%B %d, %Y') if player.birthdate else 'Unknown',
             'is_rookie': player.is_rookie,
-            'is_current_rookie': bool(player.is_rookie and player.rookie_season == league.season),
+            'is_current_rookie': bool(rookie_season and player.is_rookie and player.rookie_season == rookie_season),
             'rookie_season': player.rookie_season or 'Unknown',
             'seasons_played': player.seasons_played,
             'is_on_ir': player.is_on_injured_reserve,
@@ -6251,6 +6255,7 @@ def make_draft_pick(request, draft_id):
                         team=pick.team,
                         player=pick.player,
                         league=draft.league,
+                        season=draft.league.season,
                         week_added=1  # Assume draft happens before season
                     )
                     # Auto-assign to starter slot if traditional league
@@ -6290,6 +6295,7 @@ def make_draft_pick(request, draft_id):
                     team=pick.team,
                     player=pick.player,
                     league=draft.league,
+                    season=draft.league.season,
                     week_added=1  # Assume draft happens before season
                 )
                 # Auto-assign to starter slot if traditional league

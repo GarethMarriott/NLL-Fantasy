@@ -1,14 +1,31 @@
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from django.test import TestCase
 from django.urls import reverse
 from unittest.mock import patch
 
 from .draft_history import archive_draft, archive_rookie_draft
-from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team
+from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team, Week
 from .tasks import create_future_rookie_picks, create_rookie_draft
 from .tasks import send_password_reset_email
+from .tasks import fetch_nll_stats_task
+
+
+class StatsScheduleTests(TestCase):
+	@patch("django.core.management.call_command")
+	@patch("web.tasks.timezone.now")
+	def test_stats_fetch_uses_season_ending_year(self, mock_now, mock_command):
+		for moment, season in (
+			(datetime(2026, 11, 28, tzinfo=timezone.utc), 2027),
+			(datetime(2026, 12, 1, tzinfo=timezone.utc), 2027),
+			(datetime(2027, 1, 4, tzinfo=timezone.utc), 2027),
+		):
+			with self.subTest(moment=moment):
+				mock_now.return_value = moment
+				fetch_nll_stats_task.run()
+				mock_command.assert_called_with("fetch_nll_stats", season=season)
 
 
 class DefaultScoringTests(TestCase):
@@ -409,7 +426,67 @@ class DraftHistoryTests(TestCase):
 		self.assertEqual(archive.total_rounds, 1)
 
 
+class PlayersRookieTests(TestCase):
+	def test_rookie_filter_and_modal_use_selected_league_season(self):
+		user = get_user_model().objects.create_user(username="rookie-season", password="test-password")
+		old_league = League.objects.create(name="Old Season", commissioner=user, season=2025)
+		league = League.objects.create(name="Current Season", commissioner=user, season=2026)
+		current_rookie = Player.objects.create(first_name="Current", last_name="Rookie", position=Player.Position.OFFENCE, is_rookie=True, rookie_season=2026)
+		former_rookie = Player.objects.create(first_name="Former", last_name="Rookie", position=Player.Position.OFFENCE, is_rookie=True, rookie_season=2025)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		self.client.force_login(user)
+
+		response = self.client.get(reverse("players"), {"position": "R"})
+		self.assertEqual([item["player"] for item in response.context["players"]], [current_rookie])
+		self.assertContains(response, "rounded-full bg-pink-100")
+
+		for player, expected in ((current_rookie, True), (former_rookie, False)):
+			response = self.client.get(reverse("player_detail_modal", args=[player.id]))
+			self.assertEqual(response.json()["player"]["is_current_rookie"], expected)
+
+		response = self.client.get(reverse("player_detail_modal", args=[former_rookie.id]), {"league_id": old_league.id})
+		self.assertTrue(response.json()["player"]["is_current_rookie"])
+
+	def test_rookie_filter_without_a_season_excludes_unknown_rookies(self):
+		Player.objects.create(first_name="Unknown", last_name="Rookie", position=Player.Position.OFFENCE, is_rookie=True)
+
+		response = self.client.get(reverse("players"), {"position": "R"})
+		self.assertEqual(response.context["players"], [])
+
+	def test_rookie_status_without_a_league_uses_latest_available_season(self):
+		user = get_user_model().objects.create_user(username="old-league-owner")
+		League.objects.create(name="Old Season", commissioner=user, season=2025)
+		Week.objects.create(season=2026, week_number=1, start_date=date(2025, 12, 1), end_date=date(2025, 12, 7))
+		rookie = Player.objects.create(first_name="Current", last_name="Rookie", position=Player.Position.OFFENCE, is_rookie=True, rookie_season=2026)
+
+		response = self.client.get(reverse("players"), {"position": "R"})
+		self.assertEqual([item["player"] for item in response.context["players"]], [rookie])
+		self.assertContains(response, "rounded-full bg-pink-100")
+		response = self.client.get(reverse("player_detail_modal", args=[rookie.id]))
+		self.assertTrue(response.json()["player"]["is_current_rookie"])
+
+
 class DraftRoomTests(TestCase):
+	def test_completed_redraft_roster_uses_league_season(self):
+		user = get_user_model().objects.create_user(username="season-drafter", password="test-password")
+		league = League.objects.create(name="2027 Redraft", commissioner=user, season=2027, league_type="redraft", roster_format="bestball")
+		team = Team.objects.create(name="2027 Team", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		draft = Draft.objects.create(league=league, is_active=True, total_rounds=1)
+		DraftPosition.objects.create(draft=draft, team=team, position=1)
+		DraftPick.objects.create(draft=draft, round=1, pick_number=1, overall_pick=1, team=team)
+		player = Player.objects.create(first_name="Drafted", last_name="Player", position=Player.Position.OFFENCE)
+		self.client.force_login(user)
+
+		self.client.post(reverse("make_draft_pick", args=[draft.id]), {"player_id": player.id})
+		draft.refresh_from_db()
+		self.assertTrue(draft.completed)
+		self.assertTrue(Roster.objects.filter(team=team, player=player, season=2027).exists())
+		response = self.client.get(reverse("team_detail", args=[team.id]))
+		self.assertContains(response, "Player, Drafted")
+
 	def test_draft_room_filters_available_players_by_position_and_search(self):
 		user = get_user_model().objects.create_user(username="position-filter", password="test-password")
 		league = League.objects.create(name="Position Filter League", commissioner=user)
