@@ -121,9 +121,9 @@
                       <div class="space-y-1">
                         {% for slot in game.home_roster.offence_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-green-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex items-center gap-1 text-xs {% if slot.counts_for_total %}bg-green-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}{% if slot.player.is_on_injured_reserve %} <span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %} #{{ slot.player.number }}</button>
-                              <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
+                              {% include "web/components/retired_badge.html" with player=slot.player %}<span class="font-semibold ml-auto">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
                           {% else %}
                             <div class="text-xs text-gray-400">Empty slot</div>
@@ -138,9 +138,9 @@
                       <div class="space-y-1">
                         {% for slot in game.home_roster.defence_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex items-center gap-1 text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}{% if slot.player.is_on_injured_reserve %} <span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %} #{{ slot.player.number }}</button>
-                              <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
+                              {% include "web/components/retired_badge.html" with player=slot.player %}<span class="font-semibold ml-auto">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
                           {% else %}
                             <div class="text-xs text-gray-400">Empty slot</div>
@@ -148,9 +148,9 @@
                         {% endfor %}
                         {% for slot in game.home_roster.goalie_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex items-center gap-1 text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %} #{{ slot.player.number }}</button>
-                              <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
+                              {% include "web/components/retired_badge.html" with player=slot.player %}<span class="font-semibold ml-auto">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
                           {% endif %}
                         {% endfor %}
@@ -173,9 +173,9 @@
                       <div class="space-y-1">
                         {% for slot in game.away_roster.offence_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-green-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex items-center gap-1 text-xs {% if slot.counts_for_total %}bg-green-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %} #{{ slot.player.number }}</button>
-                              <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
+                              {% include "web/components/retired_badge.html" with player=slot.player %}<span class="font-semibold ml-auto">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
                           {% else %}
                             <div class="text-xs text-gray-400">Empty slot</div>
@@ -190,9 +190,9 @@
                       <div class="space-y-1">
                         {% for slot in game.away_roster.defence_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex items-center gap-1 text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %} #{{ slot.player.number }}</button>
-                              <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
+                              {% include "web/components/retired_badge.html" with player=slot.player %}<span class="font-semibold ml-auto">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
                           {% else %}
                             <div class="text-xs text-gray-400">Empty slot</div>
@@ -200,9 +200,9 @@
                         {% endfor %}
                         {% for slot in game.away_roster.goalie_slots %}
                           {% if slot %}
-                            <div class="flex justify-between text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
+                            <div class="flex items-center gap-1 text-xs {% if slot.counts_for_total %}bg-orange-100 px-2 py-1 rounded font-semibold{% endif %}">
                               <button type="button" class="text-left hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }})">{{ slot.player.last_name }}, {{ slot.player.first_name }}{% if slot.player.is_rookie and slot.player.rookie_season == league.season %} <span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %} #{{ slot.player.number }}</button>
-                              <span class="font-semibold">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
+                              {% include "web/components/retired_badge.html" with player=slot.player %}<span class="font-semibold ml-auto">{% if slot.fantasy_points is not None %}{{ slot.fantasy_points }}{% else %}-{% endif %}</span>
                             </div>
                           {% endif %}
                         {% endfor %}
@@ -285,6 +285,7 @@
                 
                 // Show IR badge if applicable
                 const irBadge = document.getElementById('playerIRBadge');
+                document.getElementById('playerRetiredBadge').classList.toggle('hidden', !data.player.is_retired);
                 if (data.player.is_on_ir) {
                   irBadge.classList.remove('hidden');
                 } else {
@@ -502,6 +503,7 @@
                 <h2 class="text-2xl font-semibold" id="playerModalTitle"></h2>
                 <span id="playerRookieBadge" class="hidden px-2 py-1 bg-yellow-400 text-yellow-900 text-xs font-bold rounded">ROOKIE</span>
                 <span id="playerIRBadge" class="hidden px-2 py-1 bg-red-500 text-white text-xs font-bold rounded">IR</span>
+                <span id="playerRetiredBadge" class="hidden px-2 py-1 bg-gray-700 text-white text-xs font-bold rounded">RET</span>
               </div>
               <button onclick="closePlayerModal()" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
             </div>

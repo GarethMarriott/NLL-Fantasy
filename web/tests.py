@@ -8,7 +8,7 @@ from django.urls import reverse
 from unittest.mock import patch
 
 from .draft_history import archive_draft, archive_rookie_draft
-from .models import ChatMessage, Draft, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, League, Player, RookieDraft, RookieDraftPick, Roster, Team, Trade, WaiverClaim, Week
+from .models import ChatMessage, Draft, DraftFavorite, DraftHistory, DraftPick, DraftPosition, FantasyTeamOwner, FutureRookiePick, Game, League, NLLTransaction, Player, PlayerGameStat, RookieDraft, RookieDraftPick, Roster, Team, Trade, WaiverClaim, Week
 from .tasks import create_future_rookie_picks, create_rookie_draft
 from .tasks import send_password_reset_email
 from .tasks import fetch_nll_stats_task
@@ -17,6 +17,60 @@ from .tasks import unlock_rosters_and_process_transactions
 
 
 class RosterSeasonTests(TestCase):
+	def test_no_games_week_stays_visible_until_tuesday(self):
+		from .views import pending_bye_week
+		week = Week.objects.create(season=2027, week_number=3, start_date=date(2026, 12, 11), end_date=date(2026, 12, 13))
+		self.assertEqual(pending_bye_week(2027, datetime(2026, 12, 12, 1, tzinfo=timezone.utc)), week)
+		self.assertEqual(pending_bye_week(2027, datetime(2026, 12, 14, 18, tzinfo=timezone.utc)), week)
+		self.assertEqual(pending_bye_week(2027, datetime(2026, 12, 15, 16, 59, tzinfo=timezone.utc)), week)
+		self.assertIsNone(pending_bye_week(2027, datetime(2026, 12, 15, 17, tzinfo=timezone.utc)))
+
+	def test_pages_transition_and_standings_settle_after_tuesday_task(self):
+		user = get_user_model().objects.create_user(username="weekly-viewer")
+		league = League.objects.create(name="Weekly Transition League", commissioner=user, season=2027, league_type="redraft")
+		team = Team.objects.create(name="Weekly Team", league=league, season_year=2027)
+		opponent = Team.objects.create(name="Weekly Opponent", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc), waivers_processed_at=datetime(2026, 12, 1, 17, tzinfo=timezone.utc))
+		week = Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+		Week.objects.create(season=2027, week_number=3, start_date=date(2026, 12, 11), end_date=date(2026, 12, 13))
+		player = Player.objects.create(first_name="Weekly", last_name="Scorer", position=Player.Position.OFFENCE)
+		Roster.objects.create(league=league, team=team, player=player, season=2027, week_added=1)
+		game = Game.objects.create(week=week, date=week.start_date, home_team="Home", away_team="Away", home_score=10, away_score=9)
+		PlayerGameStat.objects.create(player=player, game=game, goals=3)
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		schedule = [[(team.id, opponent.id)], [(team.id, opponent.id)], []]
+		with patch("web.views.get_cached_schedule", return_value=schedule):
+			for moment in (datetime(2026, 12, 5, 1, tzinfo=timezone.utc), datetime(2026, 12, 7, 18, tzinfo=timezone.utc), datetime(2026, 12, 8, 17, tzinfo=timezone.utc)):
+				with self.subTest(moment=moment), patch("django.utils.timezone.now", return_value=moment):
+					self.assertEqual(self.client.get(reverse("team_detail", args=[team.id])).context["week_range"], [2])
+					matchups = self.client.get(reverse("matchups"))
+					self.assertEqual(matchups.context["selected_week_number"], 2)
+					self.assertEqual(matchups.context["selected_week"]["games"][0]["home_result"], "")
+					standings = self.client.get(reverse("standings")).context["league_standings"][0]["standings"]
+					self.assertEqual(next(row for row in standings if row["team"] == team)["games"], 1)
+					self.assertEqual(self.client.get(reverse("matchups"), {"week": 1}).context["selected_week_number"], 1)
+			with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 8, 17, 1, tzinfo=timezone.utc)):
+				unlock_rosters_and_process_transactions.run()
+				self.assertEqual(self.client.get(reverse("team_detail", args=[team.id])).context["week_range"], [3])
+				self.assertEqual(self.client.get(reverse("matchups")).context["selected_week_number"], 3)
+				standings = self.client.get(reverse("standings")).context["league_standings"][0]["standings"]
+				self.assertEqual(next(row for row in standings if row["team"] == team)["games"], 2)
+
+	def test_team_page_remains_on_week_until_tuesday_processing(self):
+		user = get_user_model().objects.create_user(username="display-week-owner")
+		league = League.objects.create(name="Display Week League", commissioner=user, season=2027)
+		team = Team.objects.create(name="Display Week Team", league=league, season_year=2027)
+		Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc), waivers_processed_at=datetime(2026, 12, 1, 17, tzinfo=timezone.utc))
+		Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 6), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
+		Week.objects.create(season=2027, week_number=3, start_date=date(2026, 12, 11), end_date=date(2026, 12, 13))
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 5, 1, tzinfo=timezone.utc)):
+			response = self.client.get(reverse("team_detail", args=[team.id]))
+		self.assertEqual(response.context["week_range"], [2])
+
 	def test_unprocessed_accepted_trade_keeps_rosters_locked(self):
 		user = get_user_model().objects.create_user(username="invalid-trade-owner")
 		league = League.objects.create(name="Trade League", commissioner=user, season=2027, league_type="redraft")
@@ -24,6 +78,9 @@ class RosterSeasonTests(TestCase):
 		second_team = Team.objects.create(name="Second Trade Team", league=league, season_year=2027)
 		Trade.objects.create(league=league, proposing_team=first_team, receiving_team=second_team, status=Trade.Status.ACCEPTED)
 		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		game = Game.objects.create(week=week, date=week.start_date, home_team="Home", away_team="Away", home_score=10, away_score=9)
+		player = Player.objects.create(first_name="Game", last_name="Player", position=Player.Position.OFFENCE)
+		PlayerGameStat.objects.create(player=player, game=game)
 		Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc))
 		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)), patch.object(unlock_rosters_and_process_transactions, "retry", side_effect=RuntimeError("retry")):
 			with self.assertRaisesRegex(RuntimeError, "retry"):
@@ -66,6 +123,8 @@ class RosterSeasonTests(TestCase):
 		player = Player.objects.create(first_name="Waiver", last_name="Target", position=Player.Position.OFFENCE)
 		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
 		next_week = Week.objects.create(season=2027, week_number=2, start_date=date(2026, 12, 4), end_date=date(2026, 12, 5), roster_lock_time=datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc), roster_unlock_time=datetime(2026, 12, 1, 17, tzinfo=timezone.utc))
+		game = Game.objects.create(week=week, date=week.start_date, home_team="Home", away_team="Away", home_score=10, away_score=9)
+		PlayerGameStat.objects.create(player=player, game=game)
 		claim = WaiverClaim.objects.create(league=league, team=team, player_to_add=player, week=week, priority=1)
 		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)):
 			self.assertTrue(next_week.is_locked())
@@ -87,9 +146,24 @@ class RosterSeasonTests(TestCase):
 		user = get_user_model().objects.create_user(username="failed-waiver-owner")
 		League.objects.create(name="Failed Waiver League", commissioner=user, season=2027)
 		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		game = Game.objects.create(week=week, date=week.start_date, home_team="Home", away_team="Away", home_score=10, away_score=9)
+		player = Player.objects.create(first_name="Game", last_name="Player", position=Player.Position.OFFENCE)
+		PlayerGameStat.objects.create(player=player, game=game)
 		with patch("web.tasks.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)), patch("django.core.management.call_command", side_effect=RuntimeError("waivers failed")), patch.object(unlock_rosters_and_process_transactions, "retry", side_effect=RuntimeError("retry")):
 			with self.assertRaisesRegex(RuntimeError, "retry"):
 				unlock_rosters_and_process_transactions.run()
+		week.refresh_from_db()
+		self.assertIsNone(week.waivers_processed_at)
+
+	def test_missing_game_stats_prevents_tuesday_settlement(self):
+		user = get_user_model().objects.create_user(username="missing-stats-owner")
+		League.objects.create(name="Missing Stats League", commissioner=user, season=2027)
+		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28), roster_lock_time=datetime(2026, 11, 28, 0, 30, tzinfo=timezone.utc))
+		Game.objects.create(week=week, date=week.start_date, home_team="Home", away_team="Away", home_score=10, away_score=9)
+		with patch("django.utils.timezone.now", return_value=datetime(2026, 12, 1, 17, tzinfo=timezone.utc)), patch("django.core.management.call_command") as command, patch.object(unlock_rosters_and_process_transactions, "retry", side_effect=RuntimeError("retry")):
+			with self.assertRaisesRegex(RuntimeError, "retry"):
+				unlock_rosters_and_process_transactions.run()
+			command.assert_not_called()
 		week.refresh_from_db()
 		self.assertIsNone(week.waivers_processed_at)
 
@@ -138,6 +212,64 @@ class StatsScheduleTests(TestCase):
 				mock_now.return_value = moment
 				fetch_nll_stats_task.run()
 				mock_command.assert_called_with("fetch_nll_stats", season=season)
+
+
+class TransactionClassificationTests(TestCase):
+	def test_holdout_moves_follow_destination(self):
+		from .management.commands.scrape_nll_transactions import extract_transaction_type, extract_transaction_type_for_player
+		for text, expected in (
+			("The Saskatchewan Rush have placed Matt Hossack on the Active Roster from the Short Term Hold Out List.", "activated"),
+			("The Saskatchewan Rush have placed Matt Hossack on the Short Term Hold Out List from the Active Roster.", "hold_out"),
+		):
+			with self.subTest(expected=expected):
+				self.assertEqual(extract_transaction_type(text), expected)
+				self.assertEqual(extract_transaction_type_for_player(text, "Matt Hossack"), expected)
+
+	def test_return_from_holdout_clears_ir_status(self):
+		from .management.commands.scrape_nll_transactions import extract_transaction_type_for_player
+		Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 29))
+		player = Player.objects.create(first_name="Matt", last_name="Hossack", position=Player.Position.DEFENCE)
+		NLLTransaction.objects.create(player=player, player_name="Matt Hossack", transaction_type="hold_out", transaction_date=date(2026, 11, 20))
+		text = "The Saskatchewan Rush have placed Matt Hossack on the Active Roster from the Short Term Hold Out List."
+		NLLTransaction.objects.create(player=player, player_name="Matt Hossack", transaction_type=extract_transaction_type_for_player(text, "Matt Hossack"), transaction_date=date(2026, 11, 28), details=text)
+		self.assertFalse(Player.objects.get(pk=player.pk).is_on_injured_reserve)
+		response = self.client.get(reverse("player_detail_modal", args=[player.pk]))
+		self.assertFalse(response.json()["player"]["is_on_ir"])
+
+
+class RetirementStatusTests(TestCase):
+	def test_retired_player_remains_visible_with_badges(self):
+		from bs4 import BeautifulSoup
+		user = get_user_model().objects.create_user(username="retirement-owner")
+		league = League.objects.create(name="Retirement League", commissioner=user, season=2027)
+		team = Team.objects.create(name="Retirement Team", league=league, season_year=2027)
+		Team.objects.create(name="Other Team", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 29))
+		player = Player.objects.create(first_name="Matt", last_name="Vinc", position=Player.Position.GOALIE)
+		Roster.objects.create(league=league, team=team, player=player, season=2027, week_added=1)
+		NLLTransaction.objects.create(player_name="Matt Vinc", transaction_type="retired", transaction_date=date(2026, 11, 28))
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		for url, params in ((reverse("players"), {}), (reverse("team_detail", args=[team.id]), {}), (reverse("matchups"), {"week": 1})):
+			with self.subTest(url=url):
+				response = self.client.get(url, params)
+				self.assertEqual(response.status_code, 200)
+				soup = BeautifulSoup(response.content, "html.parser")
+				self.assertIsNotNone(soup.find("span", title="Retired", string="RET"))
+		response = self.client.get(reverse("player_detail_modal", args=[player.id]))
+		self.assertTrue(response.json()["player"]["is_retired"])
+
+	def test_retirement_status_uses_latest_relevant_event(self):
+		player = Player.objects.create(first_name="Matt", last_name="Vinc", position=Player.Position.GOALIE)
+		NLLTransaction.objects.create(player_name="Matt Vinc", transaction_type="retired", transaction_date=date(2026, 8, 21))
+		self.assertTrue(Player.objects.with_retirement_status().get(pk=player.pk).is_retired)
+		self.assertTrue(Player.objects.get(pk=player.pk).is_retired)
+		NLLTransaction.objects.create(player=player, player_name="Matt Vinc", transaction_type="signed", transaction_date=date(2027, 1, 1))
+		self.assertFalse(Player.objects.with_retirement_status().get(pk=player.pk).is_retired)
+		self.assertFalse(Player.objects.get(pk=player.pk).is_retired)
 
 
 class DefaultScoringTests(TestCase):
@@ -577,6 +709,38 @@ class DraftHistoryTests(TestCase):
 
 
 class PlayersRookieTests(TestCase):
+	def test_players_list_combines_goalies_and_runners_with_position_scoring(self):
+		from bs4 import BeautifulSoup
+		user = get_user_model().objects.create_user(username="combined-players")
+		league = League.objects.create(name="Combined Players", commissioner=user, season=2027, scoring_goals=2, scoring_goalie_saves=1, scoring_goalie_goals_against=-1)
+		week = Week.objects.create(season=2027, week_number=1, start_date=date(2026, 11, 27), end_date=date(2026, 11, 28))
+		game = Game.objects.create(week=week, date=date(2026, 11, 27), home_team="Home", away_team="Away")
+		runner = Player.objects.create(first_name="Runner", last_name="Example", position=Player.Position.OFFENCE)
+		goalie = Player.objects.create(first_name="Goalie", last_name="Example", position=Player.Position.GOALIE)
+		PlayerGameStat.objects.create(player=runner, game=game, goals=3)
+		PlayerGameStat.objects.create(player=goalie, game=game, saves=20, goals_against=5)
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		response = self.client.get(reverse("players"), {"season": 2027})
+		items = {item["player"].id: item for item in response.context["players"]}
+		self.assertEqual(items[runner.id]["fantasy_points"], 6)
+		self.assertEqual(items[goalie.id]["fantasy_points"], 15)
+		soup = BeautifulSoup(response.content, "html.parser")
+		headings = [heading.get("title") for heading in soup.find_all("th")]
+		self.assertIn("Saves", headings)
+		self.assertIn("Loose balls", headings)
+		self.assertEqual(headings[headings.index("Goals"):headings.index("Goals against") + 1], ["Goals", "Assists", "Loose balls", "Caused turnovers", "Blocked shots", "Turnovers", "Saves", "Save percentage", "Wins", "Goals against"])
+		rows = soup.select("table tbody tr")
+		runner_cells = [cell.get_text(strip=True) for cell in next(row for row in rows if "Example, Runner" in row.get_text()).find_all("td")]
+		goalie_cells = [cell.get_text(strip=True) for cell in next(row for row in rows if "Example, Goalie" in row.get_text()).find_all("td")]
+		self.assertEqual(runner_cells[headings.index("Saves")], "-")
+		self.assertEqual(goalie_cells[headings.index("Saves")], "20")
+		self.assertEqual(goalie_cells[headings.index("Loose balls")], "-")
+		response = self.client.get(reverse("players"), {"season": 2027, "position": "G"})
+		self.assertEqual([item["player"] for item in response.context["players"]], [goalie])
+
 	def test_rookie_filter_and_modal_use_selected_league_season(self):
 		user = get_user_model().objects.create_user(username="rookie-season", password="test-password")
 		old_league = League.objects.create(name="Old Season", commissioner=user, season=2025)
@@ -619,6 +783,148 @@ class PlayersRookieTests(TestCase):
 
 
 class DraftRoomTests(TestCase):
+	def test_draft_preview_moves_transition_to_defence_for_offence(self):
+		from types import SimpleNamespace
+		from .views import build_draft_team_preview
+		league = League(roster_format="bestball", roster_forwards=2, roster_defense=2)
+		transition = Player(first_name="Transition", last_name="Player", position=Player.Position.TRANSITION)
+		first = Player(first_name="First", last_name="Offence", position=Player.Position.OFFENCE)
+		second = Player(first_name="Second", last_name="Offence", position=Player.Position.OFFENCE)
+		preview = build_draft_team_preview(league, [SimpleNamespace(player=player) for player in (transition, first, second)])
+		self.assertEqual([slot["player"] for slot in preview["offense_slots"]], [second, first])
+		self.assertEqual(preview["defense_slots"][0]["player"], transition)
+		self.assertEqual(preview["overflow_picks"], [])
+
+	def test_draft_preview_warns_when_no_compatible_slot(self):
+		from types import SimpleNamespace
+		from .views import build_draft_team_preview
+		league = League(roster_format="bestball", roster_forwards=1, roster_defense=1)
+		first = Player(first_name="First", last_name="Offence", position=Player.Position.OFFENCE)
+		second = Player(first_name="Second", last_name="Offence", position=Player.Position.OFFENCE)
+		pick = SimpleNamespace(player=second)
+		preview = build_draft_team_preview(league, [SimpleNamespace(player=first), pick])
+		self.assertEqual(preview["overflow_picks"], [pick])
+		self.assertIsNone(preview["defense_slots"][0]["player"])
+
+	def test_draft_preview_uses_bench_before_warning(self):
+		from types import SimpleNamespace
+		from .views import build_draft_team_preview
+		league = League(roster_format="traditional", roster_forwards=1, roster_defense=1, roster_bench=1)
+		first = Player(first_name="First", last_name="Offence", position=Player.Position.OFFENCE)
+		second = Player(first_name="Second", last_name="Offence", position=Player.Position.OFFENCE)
+		preview = build_draft_team_preview(league, [SimpleNamespace(player=first), SimpleNamespace(player=second)])
+		self.assertEqual(preview["bench_slots"][0]["player"], second)
+		self.assertEqual(preview["overflow_picks"], [])
+
+	def test_draft_room_displays_position_full_warning(self):
+		user = get_user_model().objects.create_user(username="full-position-owner")
+		league = League.objects.create(name="Full Position", commissioner=user, roster_format="bestball", roster_forwards=1, roster_defense=1)
+		team = Team.objects.create(name="Full Team", league=league, season_year=league.season)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		draft = Draft.objects.create(league=league, total_rounds=2)
+		for number in (1, 2):
+			player = Player.objects.create(first_name=f"Forward{number}", last_name="Player", position=Player.Position.OFFENCE)
+			DraftPick.objects.create(draft=draft, round=number, pick_number=1, overall_pick=number, team=team, player=player)
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		response = self.client.get(reverse("draft_room"))
+		self.assertContains(response, "Position is full, I suggest selecting a different position.")
+		self.assertContains(response, "Forward2 Player")
+		self.assertNotContains(response, "Additional picks:")
+
+	def test_favorites_are_private_and_filter_available_players(self):
+		user = get_user_model().objects.create_user(username="favorite-owner")
+		other = get_user_model().objects.create_user(username="favorite-other")
+		league = League.objects.create(name="Favorite League", commissioner=user, season=2027, league_type="redraft")
+		team = Team.objects.create(name="Favorite Team", league=league, season_year=2027)
+		other_team = Team.objects.create(name="Other Team", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		FantasyTeamOwner.objects.create(user=other, team=other_team)
+		draft = Draft.objects.create(league=league, total_rounds=1)
+		favorite = Player.objects.create(first_name="Favorite", last_name="Player", position=Player.Position.GOALIE)
+		other_player = Player.objects.create(first_name="Other", last_name="Player", position=Player.Position.OFFENCE)
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		url = reverse("draft_favorite", args=["regular", draft.id, favorite.id])
+		self.assertEqual(self.client.post(url, {"favorite": "1"}).json(), {"favorite": True})
+		self.assertEqual(self.client.post(url, {"favorite": "1"}).status_code, 200)
+		self.assertEqual(DraftFavorite.objects.count(), 1)
+		response = self.client.get(reverse("draft_room"), {"favorites": "1", "position": "G"})
+		self.assertEqual(list(response.context["available_players"]), [favorite])
+		self.assertContains(response, 'aria-pressed="true"')
+		response = self.client.get(reverse("draft_room"), {"favorites": "1", "search": "Other"})
+		self.assertEqual(list(response.context["available_players"]), [])
+		self.client.force_login(other)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		response = self.client.get(reverse("draft_room"), {"favorites": "1"})
+		self.assertEqual(list(response.context["available_players"]), [])
+		outsider = get_user_model().objects.create_user(username="favorite-outsider")
+		self.client.force_login(outsider)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		self.assertEqual(self.client.post(url, {"favorite": "1"}).status_code, 403)
+		self.assertFalse(DraftFavorite.objects.filter(user=outsider).exists())
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		self.assertEqual(self.client.post(url, {"favorite": "0"}).json(), {"favorite": False})
+		self.assertFalse(DraftFavorite.objects.filter(user=user).exists())
+		self.assertFalse(DraftFavorite.objects.filter(player=other_player).exists())
+
+	def test_rookie_and_regular_favorites_are_separate(self):
+		user = get_user_model().objects.create_user(username="rookie-favorite-owner")
+		league = League.objects.create(name="Rookie Favorite League", commissioner=user, season=2027, league_type="dynasty", startup_draft_completed=True)
+		team = Team.objects.create(name="Rookie Favorite Team", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		regular = Draft.objects.create(league=league)
+		rookie = RookieDraft.objects.create(league=league, season_year=2027)
+		player = Player.objects.create(first_name="Rookie", last_name="Favorite", position=Player.Position.OFFENCE, is_rookie=True, rookie_season=2027)
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		url = reverse("draft_favorite", args=["rookie", rookie.id, player.id])
+		self.assertEqual(self.client.post(url, {"favorite": "1"}).status_code, 200)
+		veteran = Player.objects.create(first_name="Veteran", last_name="Player", position=Player.Position.OFFENCE)
+		self.assertEqual(self.client.post(reverse("draft_favorite", args=["rookie", rookie.id, veteran.id]), {"favorite": "1"}).status_code, 400)
+		self.assertFalse(regular.favorites.exists())
+		response = self.client.get(reverse("draft_room"), {"favorites": "1"})
+		self.assertEqual(list(response.context["available_players"]), [player])
+		self.assertContains(response, 'id="favorites-filter"')
+		rookie.completed = True
+		rookie.save(update_fields=["completed"])
+		self.assertEqual(self.client.post(url, {"favorite": "1"}).status_code, 400)
+
+	def test_retired_player_is_excluded_and_cannot_be_drafted(self):
+		user = get_user_model().objects.create_user(username="retired-draft-user")
+		league = League.objects.create(name="Retired Draft", commissioner=user, season=2027, league_type="redraft")
+		team = Team.objects.create(name="Draft Team", league=league, season_year=2027)
+		FantasyTeamOwner.objects.create(user=user, team=team)
+		draft = Draft.objects.create(league=league, is_active=True, total_rounds=1)
+		DraftPosition.objects.create(draft=draft, team=team, position=1)
+		pick = DraftPick.objects.create(draft=draft, round=1, pick_number=1, overall_pick=1, team=team)
+		retired = Player.objects.create(first_name="Matt", last_name="Vinc", position=Player.Position.GOALIE)
+		active = Player.objects.create(first_name="Active", last_name="Player", position=Player.Position.OFFENCE)
+		NLLTransaction.objects.create(player=retired, player_name="Matt Vinc", transaction_type="retired", transaction_date=date(2026, 11, 28))
+		self.client.force_login(user)
+		session = self.client.session
+		session["selected_league_id"] = league.id
+		session.save()
+		response = self.client.get(reverse("draft_room"))
+		self.assertIn(active, response.context["available_players"])
+		self.assertNotIn(retired, response.context["available_players"])
+		self.client.post(reverse("make_draft_pick", args=[draft.id]), {"player_id": retired.id})
+		pick.refresh_from_db()
+		self.assertIsNone(pick.player)
+
 	def test_completed_redraft_roster_uses_league_season(self):
 		user = get_user_model().objects.create_user(username="season-drafter", password="test-password")
 		league = League.objects.create(name="2027 Redraft", commissioner=user, season=2027, league_type="redraft", roster_format="bestball", draft_locked=True)
@@ -628,12 +934,14 @@ class DraftRoomTests(TestCase):
 		DraftPosition.objects.create(draft=draft, team=team, position=1)
 		DraftPick.objects.create(draft=draft, round=1, pick_number=1, overall_pick=1, team=team)
 		player = Player.objects.create(first_name="Drafted", last_name="Player", position=Player.Position.OFFENCE)
+		DraftFavorite.objects.create(user=user, player=player, draft=draft)
 		self.client.force_login(user)
 
 		self.client.post(reverse("make_draft_pick", args=[draft.id]), {"player_id": player.id})
 		draft.refresh_from_db()
 		league.refresh_from_db()
 		self.assertTrue(draft.completed)
+		self.assertFalse(draft.favorites.exists())
 		self.assertFalse(league.draft_locked)
 		self.assertTrue(Roster.objects.filter(team=team, player=player, season=2027).exists())
 		response = self.client.get(reverse("team_detail", args=[team.id]))
@@ -850,6 +1158,9 @@ class DraftRoomTests(TestCase):
 		team = Team.objects.create(name="Rookie Draft Team", league=league, season_year=league.season)
 		FantasyTeamOwner.objects.create(user=user, team=team)
 		RookieDraft.objects.create(league=league, season_year=league.season)
+		retired = Player.objects.create(first_name="Retired", last_name="Rookie", position=Player.Position.OFFENCE, is_rookie=True, rookie_season=league.season)
+		eligible = Player.objects.create(first_name="Eligible", last_name="Rookie", position=Player.Position.OFFENCE, is_rookie=True, rookie_season=league.season)
+		NLLTransaction.objects.create(player=retired, player_name="Retired Rookie", transaction_type="retired", transaction_date=date(2025, 11, 28))
 		self.client.force_login(user)
 		session = self.client.session
 		session["selected_league_id"] = league.id
@@ -859,6 +1170,8 @@ class DraftRoomTests(TestCase):
 
 		self.assertEqual(response.status_code, 200)
 		self.assertContains(response, "Rookie Draft Room")
+		self.assertIn(eligible, response.context["available_players"])
+		self.assertNotIn(retired, response.context["available_players"])
 
 
 class FutureRookiePickTests(TestCase):
@@ -957,6 +1270,56 @@ class LeagueAutoSelectionTests(TestCase):
 
 		self.assertEqual(response.status_code, 200)
 		self.assertEqual(self.client.session["selected_league_id"], self.league.id)
+
+	def test_team_page_shows_team_avatar_and_owner(self):
+		team = Team.objects.get(name="Auto Select Team")
+		response = self.client.get(reverse("team_detail", args=[team.id]))
+		self.assertContains(response, "User: matchups-user")
+		self.assertContains(response, 'title="Auto Select Team"')
+		unowned = Team.objects.create(name="Unowned Team", league=self.league, season_year=self.league.season)
+		response = self.client.get(reverse("team_detail", args=[unowned.id]))
+		self.assertContains(response, 'title="Unowned Team"')
+		self.assertNotContains(response, "User: matchups-user")
+
+	def test_matchups_pin_viewer_team_without_changing_schedule(self):
+		team = Team.objects.get(name="Auto Select Team")
+		other_teams = [Team.objects.create(name=f"Opponent {number}", league=self.league, season_year=self.league.season) for number in range(3)]
+		week = Week.objects.create(season=self.league.season, week_number=1, start_date=date(self.league.season - 1, 11, 27), end_date=date(self.league.season - 1, 11, 29))
+		game = Game.objects.create(week=week, date=week.start_date, home_team="Home", away_team="Away")
+		player = Player.objects.create(first_name="First", last_name="Scorer", position=Player.Position.OFFENCE)
+		Roster.objects.create(league=self.league, team=team, player=player, season=self.league.season, week_added=1)
+		PlayerGameStat.objects.create(player=player, game=game, goals=3)
+		other_user = get_user_model().objects.create_user(username="opponent-viewer")
+		FantasyTeamOwner.objects.create(user=other_user, team=other_teams[2])
+		schedule = [[(other_teams[0].id, other_teams[1].id), (other_teams[2].id, team.id)]]
+		with patch("web.views.get_cached_schedule", return_value=schedule):
+			response = self.client.get(reverse("matchups"), {"week": 1})
+			self.client.force_login(other_user)
+			other_response = self.client.get(reverse("matchups"), {"week": 1})
+		games = response.context["selected_week"]["games"]
+		self.assertEqual(games[0]["home"], team)
+		self.assertEqual(games[0]["away"], other_teams[2])
+		self.assertEqual(games[1]["home"], other_teams[0])
+		self.assertEqual(schedule[0][1], (other_teams[2].id, team.id))
+		other_game = other_response.context["selected_week"]["games"][0]
+		self.assertEqual(other_game["home"], other_teams[2])
+		self.assertEqual(other_game["away"], team)
+		self.assertGreater(games[0]["home_total"], games[0]["away_total"])
+		self.assertEqual(games[0]["home_total"], other_game["away_total"])
+		self.assertEqual(games[0]["home_result"], other_game["away_result"])
+		self.assertEqual(games[0]["home_roster"], other_game["away_roster"])
+
+	def test_matchups_pin_owned_team_when_another_has_a_bye(self):
+		team = Team.objects.get(name="Auto Select Team")
+		second_team = Team.objects.create(name="Second Owned Team", league=self.league, season_year=self.league.season)
+		FantasyTeamOwner.objects.create(user=self.user, team=second_team)
+		opponents = [Team.objects.create(name=f"Bye Opponent {number}", league=self.league, season_year=self.league.season) for number in range(3)]
+		schedule = [[(opponents[0].id, opponents[1].id), (opponents[2].id, second_team.id)]]
+		with patch("web.views.get_cached_schedule", return_value=schedule):
+			response = self.client.get(reverse("matchups"), {"week": 1})
+		games = response.context["selected_week"]["games"]
+		self.assertEqual(games[0]["home"], second_team)
+		self.assertNotEqual(games[0]["home"], team)
 
 	def test_matchups_start_collapsed_and_show_goalies_under_defence(self):
 		from bs4 import BeautifulSoup

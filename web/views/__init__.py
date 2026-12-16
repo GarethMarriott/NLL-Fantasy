@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.auth import authenticate, login, logout
@@ -25,6 +26,19 @@ from django.views.decorators.cache import never_cache
 def get_team_abbr(team_name):
     """Get team abbreviation from full team name"""
     return TEAM_ABBREVIATIONS.get(team_name, team_name[:3].upper() if team_name else "")
+
+
+def pending_bye_week(season, now):
+    local_now = now.astimezone(ZoneInfo('America/Los_Angeles'))
+    week = Week.objects.filter(
+        season=season, start_date__lte=local_now.date(), roster_lock_time__isnull=True,
+        games__isnull=True,
+    ).order_by('-week_number').first()
+    if not week:
+        return None
+    days_until_tuesday = (1 - week.end_date.weekday()) % 7 or 7
+    transition = datetime.combine(week.end_date + timedelta(days=days_until_tuesday), time(9), tzinfo=ZoneInfo('America/Los_Angeles'))
+    return week if local_now < transition else None
 
 
 def is_dynasty_offseason(league):
@@ -97,6 +111,16 @@ def build_draft_team_preview(league, picks):
 
         if pick.player.position == Player.Position.OFFENCE:
             slot = first_open(offense_slots)
+            if not slot:
+                open_defense = first_open(defense_slots)
+                transition_slot = next(
+                    (candidate for candidate in offense_slots
+                     if candidate['player'] and candidate['player'].position == Player.Position.TRANSITION),
+                    None,
+                )
+                if open_defense and transition_slot:
+                    open_defense['player'] = transition_slot['player']
+                    slot = transition_slot
         elif pick.player.position in (Player.Position.DEFENCE, Player.Position.GOALIE):
             slot = first_open(defense_slots)
         else:
@@ -379,7 +403,16 @@ def team_detail(request, team_id):
             break
     
     # Determine default week to display
-    if next_unlocked_week:
+    unsettled_week = all_weeks.filter(
+        roster_lock_time__lte=timezone.now(),
+        waivers_processed_at__isnull=True,
+    ).order_by('-week_number').first()
+    bye_week = pending_bye_week(league_season, timezone.now())
+    if unsettled_week:
+        default_week_num = unsettled_week.week_number
+    elif bye_week:
+        default_week_num = bye_week.week_number
+    elif next_unlocked_week:
         # Show the next unlocked week (where roster changes are allowed)
         default_week_num = next_unlocked_week.week_number
     else:
@@ -442,7 +475,8 @@ def team_detail(request, team_id):
     from django.db.models import Q
     
     # CRITICAL: Filter by league since team can have rosters in multiple leagues
-    roster = team.roster_entries.select_related('player').prefetch_related(
+    roster = team.roster_entries.prefetch_related(
+        Prefetch('player', queryset=Player.objects.with_retirement_status()),
         'player__game_stats__game__week'
     ).filter(league=league, season=league_season)
     if is_viewing_current_roster:
@@ -889,7 +923,7 @@ def team_detail(request, team_id):
         
         # Only fetch entries if taxi squad is enabled  
         if use_taxi_squad:
-            taxi_squad_entries = list(TaxiSquad.objects.filter(team=team).select_related('player').order_by('slot_number'))
+            taxi_squad_entries = list(TaxiSquad.objects.filter(team=team).prefetch_related(Prefetch('player', queryset=Player.objects.with_retirement_status())).order_by('slot_number'))
         
         # Get future rookie picks (defaults to True for dynasty leagues)
         use_future_picks = getattr(league, 'use_future_rookie_picks', True)
@@ -2451,7 +2485,7 @@ def players(request):
     if selected_season:
         game_stats_queryset = game_stats_queryset.filter(game__week__season=int(selected_season))
 
-    qs = Player.objects.filter(active=True)
+    qs = Player.objects.with_retirement_status().filter(active=True)
     
     # Apply search filter
     if search_query:
@@ -2471,9 +2505,6 @@ def players(request):
         pass
     elif selected_position:
         qs = qs.filter(position=selected_position)
-    else:
-        # Exclude goalies from "All Positions" view
-        qs = qs.exclude(position="G")
     
     qs = qs.order_by("last_name", "first_name").prefetch_related(
         Prefetch('game_stats', queryset=game_stats_queryset)
@@ -3201,6 +3232,7 @@ def player_detail_modal(request, player_id):
             'rookie_season': player.rookie_season or 'Unknown',
             'seasons_played': player.seasons_played,
             'is_on_ir': player.is_on_injured_reserve,
+            'is_retired': player.is_retired,
         },
         'week_stats': week_stats,
         'transactions': transactions_list,
@@ -3437,8 +3469,8 @@ def matchups(request):
     
     # Get actual weeks that exist for this season
     actual_weeks = Week.objects.filter(season=league_season).order_by('week_number')
-    # Only count weeks where games have been completed (end_date has passed)
-    completed_weeks = actual_weeks.filter(end_date__lt=timezone.now())
+    completed_weeks = actual_weeks.filter(waivers_processed_at__lte=timezone.now())
+    completed_week_numbers = set(completed_weeks.values_list('week_number', flat=True))
     max_week = completed_weeks.last().week_number if completed_weeks.exists() else 0
     
     # IMPORTANT: Keep teams sorted by ID (do NOT reorder by user team position)
@@ -3521,6 +3553,8 @@ def matchups(request):
     
     # Calculate standings from completed weeks only
     for idx, games in enumerate(weeks[:max_week], start=1):
+        if idx not in completed_week_numbers:
+            continue
         if not games:
             continue
         for game in games:
@@ -3566,7 +3600,16 @@ def matchups(request):
             end_date__gte=today
         ).first()
         
-        if current_week_obj:
+        unsettled_week = actual_weeks.filter(
+            roster_lock_time__lte=timezone.now(),
+            waivers_processed_at__isnull=True,
+        ).order_by('-week_number').first()
+        bye_week = pending_bye_week(league_season, timezone.now())
+        if unsettled_week:
+            default_week = unsettled_week.week_number
+        elif bye_week:
+            default_week = bye_week.week_number
+        elif current_week_obj:
             # Week is currently active
             default_week = current_week_obj.week_number
         else:
@@ -3613,8 +3656,7 @@ def matchups(request):
     # Get all rosters for all teams at once with prefetch
     all_rosters_list = list(
         Roster.objects.filter(team__in=teams).filter(week_filter_q)
-        .select_related('player')
-        .prefetch_related('player__game_stats__game__week')
+        .prefetch_related(Prefetch('player', queryset=Player.objects.with_retirement_status()), 'player__game_stats__game__week')
         .order_by("player__updated_at", "player__id")
     )
     
@@ -3801,8 +3843,10 @@ def matchups(request):
     # Process each completed playoff week to determine winners
     temp_winner_idx = 1
     for playoff_week_num in range(playoff_start_week, max_week + 1):
-        if playoff_week_num >= len(weeks):
+        if playoff_week_num > len(weeks):
             break
+        if playoff_week_num not in completed_week_numbers:
+            continue
         games = weeks[playoff_week_num - 1]  # weeks is 0-indexed
         if not games:
             continue
@@ -3892,21 +3936,21 @@ def matchups(request):
                     "home_total": home_week_total,
                     "away_total": away_week_total,
                     "home_result": (
-                        "W" if home_team and away_team and home_week_total > away_week_total
-                        else "L" if home_team and away_team and home_week_total < away_week_total
-                        else "T" if home_team and away_team else ""
+                        "W" if idx in completed_week_numbers and home_team and away_team and home_week_total > away_week_total
+                        else "L" if idx in completed_week_numbers and home_team and away_team and home_week_total < away_week_total
+                        else "T" if idx in completed_week_numbers and home_team and away_team else ""
                     ),
                     "away_result": (
-                        "W" if away_team and home_team and away_week_total > home_week_total
-                        else "L" if away_team and home_team and away_week_total < home_week_total
-                        else "T" if away_team and home_team else ""
+                        "W" if idx in completed_week_numbers and away_team and home_team and away_week_total > home_week_total
+                        else "L" if idx in completed_week_numbers and away_team and home_team and away_week_total < home_week_total
+                        else "T" if idx in completed_week_numbers and away_team and home_team else ""
                     ),
                 }
                 week_data["games"].append(game_data)
                 
                 # Track the winner AND LOSER for future playoff rounds
                 # Use THIS WEEK'S scores, not cumulative season totals
-                if home_team and away_team:
+                if home_team and away_team and idx in completed_week_numbers:
                     if home_week_total > away_week_total:
                         playoff_winners[f'W{winner_index}'] = home_team
                         playoff_losers[f'L{winner_index}'] = away_team
@@ -3931,14 +3975,14 @@ def matchups(request):
                     "home_total": team_totals.get(a, 0),
                     "away_total": team_totals.get(b, 0),
                     "home_result": (
-                        "W" if team_totals.get(a, 0) > team_totals.get(b, 0)
-                        else "L" if team_totals.get(a, 0) < team_totals.get(b, 0)
-                        else "T"
+                        "W" if idx in completed_week_numbers and team_totals.get(a, 0) > team_totals.get(b, 0)
+                        else "L" if idx in completed_week_numbers and team_totals.get(a, 0) < team_totals.get(b, 0)
+                        else "T" if idx in completed_week_numbers else ""
                     ),
                     "away_result": (
-                        "W" if team_totals.get(b, 0) > team_totals.get(a, 0)
-                        else "L" if team_totals.get(b, 0) < team_totals.get(a, 0)
-                        else "T"
+                        "W" if idx in completed_week_numbers and team_totals.get(b, 0) > team_totals.get(a, 0)
+                        else "L" if idx in completed_week_numbers and team_totals.get(b, 0) < team_totals.get(a, 0)
+                        else "T" if idx in completed_week_numbers else ""
                     ),
                 }
                 week_data["games"].append(game_data)
@@ -3948,6 +3992,19 @@ def matchups(request):
     selected_week = None
     if schedule_weeks and selected_week_number is not None:
         selected_week = next((w for w in schedule_weeks if w["week_number"] == selected_week_number), None)
+
+    if selected_week and request.user.is_authenticated:
+        owned_team_ids = set(FantasyTeamOwner.objects.filter(user=request.user, team__in=teams).values_list('team_id', flat=True))
+        if owned_team_ids:
+            for index, game in enumerate(selected_week['games']):
+                if (game['home'] and game['home'].id in owned_team_ids) or (game['away'] and game['away'].id in owned_team_ids):
+                    if game['away'] and game['away'].id in owned_team_ids and (not game['home'] or game['home'].id not in owned_team_ids):
+                        for suffix in ('', '_roster', '_total', '_result', '_seed'):
+                            home_key, away_key = 'home' + suffix, 'away' + suffix
+                            if home_key in game and away_key in game:
+                                game[home_key], game[away_key] = game[away_key], game[home_key]
+                    selected_week['games'].insert(0, selected_week['games'].pop(index))
+                    break
 
     return render(
         request,
@@ -4001,7 +4058,8 @@ def standings(request):
         # Only include weeks where end_date has passed (week is complete)
         # Compare dates properly: end_date is a DateField, so use date() for timezone.now()
         today = timezone.now().date()
-        completed_weeks = Week.objects.filter(season=league_season, end_date__lt=today).order_by('week_number')
+        completed_weeks = Week.objects.filter(season=league_season, waivers_processed_at__lte=timezone.now()).order_by('week_number')
+        completed_week_numbers = set(completed_weeks.values_list('week_number', flat=True))
         max_week = completed_weeks.last().week_number if completed_weeks.exists() else 0
         # Only process completed weeks in the standings
         weeks = all_weeks[:max_week] if max_week > 0 else []
@@ -4072,6 +4130,8 @@ def standings(request):
             return total
 
         for idx, games in enumerate(weeks, start=1):
+            if idx not in completed_week_numbers:
+                continue
             for matchup in games:
                 # Skip playoff matchups (they have 4 elements, regular matchups have 2)
                 if isinstance(matchup, tuple) and len(matchup) == 4 and matchup[0] == 'playoff':
@@ -4186,6 +4246,8 @@ def standings(request):
             for week_idx in range(playoff_start_week - 1, min(21, len(all_weeks))):
                 week_matchups = all_weeks[week_idx]
                 actual_week_num = week_idx + 1  # Convert 0-indexed to 1-indexed
+                if actual_week_num not in completed_week_numbers:
+                    continue
                 
                 for matchup in week_matchups:
                     if isinstance(matchup, tuple) and len(matchup) == 4 and matchup[0] == 'playoff':
@@ -4263,7 +4325,7 @@ def standings(request):
                                 'team2': away_team,
                                 'team2_score': away_score,
                                 'team2_seed': away_seed,
-                                'winner_id': home_id if home_score > away_score else away_id if away_score > home_score else None,
+                                'winner_id': (home_id if home_score > away_score else away_id if away_score > home_score else None) if actual_week_num in completed_week_numbers else None,
                             }
                             
                             # Categorize by round
@@ -4275,6 +4337,8 @@ def standings(request):
                                 final_matchup = matchup_info
                             
                             # Update winner and loser tracker for next round
+                            if actual_week_num not in completed_week_numbers:
+                                continue
                             if home_score > away_score:
                                 playoff_winners[f'W{winner_index}'] = home_team
                                 playoff_losers[f'L{winner_index}'] = away_team
@@ -5540,11 +5604,14 @@ def draft_room(request):
         if position in (*Player.Position.values, 'R')
     ]
     player_search = request.GET.get('search', '').strip()
+    favorite_player_ids = set(draft.favorites.filter(user=request.user).values_list('player_id', flat=True)) if draft and not draft.completed and user_team else set()
+    favorites_only = request.GET.get('favorites') == '1' and bool(draft and not draft.completed and user_team)
+    from django.db.models import Q
     if is_rookie_draft:
-        available_players = Player.objects.filter(
+        available_players = Player.objects.with_retirement_status().filter(
             is_rookie=True,
             rookie_season=draft.season_year,
-        ).exclude(id__in=excluded_ids).order_by('entry_draft_pick', 'last_name', 'first_name')
+        ).exclude(id__in=excluded_ids).filter(Q(_retirement_event__isnull=True) | ~Q(_retirement_event='retired')).order_by('entry_draft_pick', 'last_name', 'first_name')
     else:
         sort_field_map = {
             'name': 'last_name',
@@ -5561,9 +5628,9 @@ def draft_room(request):
         from django.db.models import Count, Sum, Q, F, Value, FloatField, Case, When, ExpressionWrapper
         from django.db.models.functions import Coalesce
 
-        available_players = Player.objects.exclude(
+        available_players = Player.objects.with_retirement_status().exclude(
             id__in=excluded_ids
-        )
+        ).filter(Q(_retirement_event__isnull=True) | ~Q(_retirement_event='retired'))
         if selected_positions:
             player_positions = [
                 position for position in selected_positions
@@ -5638,6 +5705,9 @@ def draft_room(request):
             )
         ).order_by(sort_field, 'last_name', 'first_name')
     
+    if favorites_only:
+        available_players = available_players.filter(pk__in=favorite_player_ids)
+
     # Get current pick team
     current_team = None
     is_user_turn = False
@@ -5737,6 +5807,8 @@ def draft_room(request):
         'sort_dir': sort_dir,
         'selected_positions': selected_positions,
         'player_search': player_search,
+        'favorite_player_ids': favorite_player_ids,
+        'favorites_only': favorites_only,
         'user_picks': user_picks,
         'user_selected_pick_count': user_selected_pick_count,
         'user_total_pick_count': user_total_pick_count,
@@ -5746,6 +5818,36 @@ def draft_room(request):
     }
     
     return render(request, 'web/draft_room.html', context)
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def draft_favorite(request, draft_type, draft_id, player_id):
+    from ..models import DraftFavorite, RookieDraft
+
+    if draft_type not in ('regular', 'rookie'):
+        raise Http404
+    draft_model = RookieDraft if draft_type == 'rookie' else Draft
+    draft = get_object_or_404(draft_model.objects.select_for_update(), pk=draft_id)
+    if str(request.session.get('selected_league_id')) != str(draft.league_id):
+        return JsonResponse({'error': 'Select this draft league first.'}, status=403)
+    if not FantasyTeamOwner.objects.filter(user=request.user, team__league=draft.league).filter(Q(team__season_year=draft.league.season) | Q(team__season_year__isnull=True)).exists():
+        return JsonResponse({'error': 'You do not have a team in this league.'}, status=403)
+    if draft.completed:
+        return JsonResponse({'error': 'This draft has finished.'}, status=400)
+    if request.POST.get('favorite') not in ('0', '1'):
+        return JsonResponse({'error': 'Invalid favorite state.'}, status=400)
+    player = get_object_or_404(Player, pk=player_id)
+    draft_field = {'rookie_draft': draft} if draft_type == 'rookie' else {'draft': draft}
+    favorite = request.POST['favorite'] == '1'
+    if favorite:
+        if player.is_retired or (draft_type == 'rookie' and (not player.is_rookie or player.rookie_season != draft.season_year)):
+            return JsonResponse({'error': 'This player is not eligible for this draft.'}, status=400)
+        DraftFavorite.objects.get_or_create(user=request.user, player=player, **draft_field)
+    else:
+        DraftFavorite.objects.filter(user=request.user, player=player, **draft_field).delete()
+    return JsonResponse({'favorite': favorite})
 
 
 @login_required
@@ -6115,6 +6217,9 @@ def make_draft_pick(request, draft_id):
         return redirect('draft_room')
     
     player = get_object_or_404(Player, id=player_id)
+    if player.is_retired:
+        messages.error(request, "Retired players cannot be drafted.")
+        return redirect('draft_room')
     
     # Get the current pick and update it
     if is_rookie_draft:
@@ -6186,6 +6291,7 @@ def make_draft_pick(request, draft_id):
     
     # If draft is complete, add all players to rosters (or taxi squad for rookie drafts)
     if draft.completed:
+        draft.favorites.all().delete()
         from ..draft_history import archive_draft, archive_rookie_draft
         if is_rookie_draft:
             archive_rookie_draft(draft)

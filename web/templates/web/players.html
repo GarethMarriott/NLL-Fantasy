@@ -28,7 +28,7 @@
         <div class="flex items-center">
           <label for="position" class="inline sm:hidden mr-2 text-sm font-medium">Position:</label>
           <select name="position" id="position" onchange="this.form.submit()" class="w-full px-2 py-1 border border-gray-300 rounded-md text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
-            <option value="">Runners</option>
+            <option value="">All Players</option>
             <option value="O" {% if selected_position == 'O' %}selected{% endif %}>Offense</option>
             <option value="D" {% if selected_position == 'D' %}selected{% endif %}>Defense</option>
             <option value="T" {% if selected_position == 'T' %}selected{% endif %}>Transition</option>
@@ -113,38 +113,6 @@
                 PPG
               </a>
             </th>
-            {% if selected_position == 'G' %}
-            <th title="Wins" class="p-3">
-              <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=wins&dir={% if sort_field == 'wins' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
-                W
-              </a>
-            </th>
-            <th title="Saves" class="p-3">
-              <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=saves&dir={% if sort_field == 'saves' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
-                SV
-              </a>
-            </th>
-            <th title="Goals against" class="p-3">
-              <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=ga&dir={% if sort_field == 'ga' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
-                GA
-              </a>
-            </th>
-            <th title="Save percentage" class="p-3">
-              <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=sv_pct&dir={% if sort_field == 'sv_pct' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
-                SV%
-              </a>
-            </th>
-            <th title="Goals" class="p-3">
-              <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=goals&dir={% if sort_field == 'goals' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
-                G
-              </a>
-            </th>
-            <th title="Assists" class="p-3">
-              <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=assists&dir={% if sort_field == 'assists' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
-                A
-              </a>
-            </th>
-            {% else %}
             <th title="Goals" class="p-3">
               <a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&sort=goals&dir={% if sort_field == 'goals' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">
                 G
@@ -175,7 +143,10 @@
                 TO
               </a>
             </th>
-            {% endif %}
+            <th title="Saves" class="p-3"><a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&stat_type={{ selected_stat_type }}&sort=saves&dir={% if sort_field == 'saves' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">SV</a></th>
+            <th title="Save percentage" class="p-3"><a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&stat_type={{ selected_stat_type }}&sort=sv_pct&dir={% if sort_field == 'sv_pct' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">SV%</a></th>
+            <th title="Wins" class="p-3"><a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&stat_type={{ selected_stat_type }}&sort=wins&dir={% if sort_field == 'wins' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">W</a></th>
+            <th title="Goals against" class="p-3"><a href="?season={{ selected_season }}{% if selected_week_num %}&week={{ selected_week_num }}{% endif %}{% if selected_position %}&position={{ selected_position }}{% endif %}&stat_type={{ selected_stat_type }}&sort=ga&dir={% if sort_field == 'ga' and sort_dir == 'asc' %}desc{% else %}asc{% endif %}" class="hover:underline">GA</a></th>
           </tr>
         </thead>
         <tbody>
@@ -213,6 +184,7 @@
                 <div class="font-semibold flex items-center gap-1.5">
                   <span>{{ player.last_name }}, {{ player.first_name }}</span>
                   {% if rookie_season and player.is_rookie and player.rookie_season == rookie_season %}<span class="inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                  {% include "web/components/retired_badge.html" with player=player %}
                   {% if player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                   {% if player.position == 'O' %}
                     <span class="inline-block px-2 py-0.5 bg-green-200 text-green-900 text-xs font-semibold rounded whitespace-nowrap">O</span>
@@ -245,26 +217,6 @@
             <td class="px-3 py-2">
               <span class="font-bold">{% if item.ppg %}{{ item.ppg|floatformat:2 }}{% else %}-{% endif %}</span>
             </td>
-            {% if selected_position == 'G' %}
-            <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.wins }}{% else %}-{% endif %}</span>
-            </td>
-            <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.saves }}{% else %}-{% endif %}</span>
-            </td>
-            <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.goals_against }}{% else %}-{% endif %}</span>
-            </td>
-            <td class="px-3 py-2">
-              <span>{% if stat and stat.saves > 0 %}{% widthratio stat.saves stat.saves|add:stat.goals_against 100 %}%{% else %}-{% endif %}</span>
-            </td>
-            <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.goals }}{% else %}-{% endif %}</span>
-            </td>
-            <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.assists }}{% else %}-{% endif %}</span>
-            </td>
-            {% else %}
             <td class="px-3 py-2">
               <span>{% if stat %}{{ stat.goals }}{% else %}-{% endif %}</span>
             </td>
@@ -272,23 +224,26 @@
               <span>{% if stat %}{{ stat.assists }}{% else %}-{% endif %}</span>
             </td>
             <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.loose_balls }}{% else %}-{% endif %}</span>
+              <span>{% if stat and player.position != 'G' %}{{ stat.loose_balls }}{% else %}-{% endif %}</span>
             </td>
             <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.caused_turnovers }}{% else %}-{% endif %}</span>
+              <span>{% if stat and player.position != 'G' %}{{ stat.caused_turnovers }}{% else %}-{% endif %}</span>
             </td>
             <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.blocked_shots }}{% else %}-{% endif %}</span>
+              <span>{% if stat and player.position != 'G' %}{{ stat.blocked_shots }}{% else %}-{% endif %}</span>
             </td>
             <td class="px-3 py-2">
-              <span>{% if stat %}{{ stat.turnovers }}{% else %}-{% endif %}</span>
+              <span>{% if stat and player.position != 'G' %}{{ stat.turnovers }}{% else %}-{% endif %}</span>
             </td>
-            {% endif %}
+            <td class="px-3 py-2"><span>{% if stat and player.position == 'G' %}{{ stat.saves }}{% else %}-{% endif %}</span></td>
+            <td class="px-3 py-2"><span>{% if stat and player.position == 'G' and stat.saves > 0 %}{% widthratio stat.saves stat.saves|add:stat.goals_against 100 %}%{% else %}-{% endif %}</span></td>
+            <td class="px-3 py-2"><span>{% if stat and player.position == 'G' %}{{ stat.wins }}{% else %}-{% endif %}</span></td>
+            <td class="px-3 py-2"><span>{% if stat and player.position == 'G' %}{{ stat.goals_against }}{% else %}-{% endif %}</span></td>
           </tr>
           {% endwith %}
         {% empty %}
           <tr class="border-b border-opacity-20 dark:border-gray-300 dark:bg-gray-100">
-            <td colspan="{% if user_team %}{% if selected_position == 'G' %}14{% else %}14{% endif %}{% else %}{% if selected_position == 'G' %}13{% else %}13{% endif %}{% endif %}" class="px-3 py-2 text-center text-gray-500">No players found.</td>
+            <td colspan="{% if user_team %}19{% else %}18{% endif %}" class="px-3 py-2 text-center text-gray-500">No players found.</td>
           </tr>
         {% endfor %}
         </tbody>
@@ -592,6 +547,7 @@
           <h2 class="text-2xl font-semibold" id="playerModalTitle"></h2>
           <span id="playerRookieBadge" class="hidden px-2 py-1 bg-yellow-400 text-yellow-900 text-xs font-bold rounded">ROOKIE</span>
           <span id="playerIRBadge" class="hidden px-2 py-1 bg-red-500 text-white text-xs font-bold rounded">IR</span>
+          <span id="playerRetiredBadge" class="hidden px-2 py-1 bg-gray-700 text-white text-xs font-bold rounded">RET</span>
         </div>
         <button onclick="closePlayerModal()" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
       </div>
@@ -749,6 +705,7 @@
           
           // Show IR badge if applicable
           const irBadge = document.getElementById('playerIRBadge');
+          document.getElementById('playerRetiredBadge').classList.toggle('hidden', !data.player.is_retired);
           if (data.player.is_on_ir) {
             irBadge.classList.remove('hidden');
           } else {

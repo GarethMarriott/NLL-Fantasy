@@ -123,6 +123,12 @@ def unlock_rosters_and_process_transactions(self):
             ))
             if not weeks:
                 return "No weeks to unlock"
+            for week in weeks:
+                games = week.games.all()
+                if not games.exists() or games.filter(
+                    Q(home_score__isnull=True) | Q(away_score__isnull=True) | Q(player_stats__isnull=True)
+                ).exists():
+                    raise RuntimeError(f'Season {week.season} Week {week.week_number} has games without final scores or player stats')
             call_command('process_waivers')
             seasons = {week.season for week in weeks}
             active_leagues = League.objects.filter(is_active=True, status='active', season__in=seasons)

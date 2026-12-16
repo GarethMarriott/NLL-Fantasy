@@ -199,6 +199,13 @@
         <div class="bg-white dark:bg-gray-50 rounded-lg shadow p-4">
           <h3 class="text-lg font-semibold mb-3">{% if is_rookie_draft %}Available {{ draft.season_year }} Rookies{% else %}Available Players{% endif %}</h3>
 
+          {% if user_team and not draft.completed %}
+          <div class="mb-3 flex items-center gap-2">
+            <form id="favorite-csrf" class="hidden">{% csrf_token %}</form>
+            <button type="button" id="favorites-filter" aria-pressed="{% if favorites_only %}true{% else %}false{% endif %}" class="rounded border px-3 py-1 text-sm font-semibold {% if favorites_only %}border-amber-400 bg-amber-100 text-amber-900{% else %}border-gray-300 bg-white text-gray-600{% endif %}" title="Show only favorite players">&#9733; Favorites</button>
+          </div>
+          {% endif %}
+
           {% if not is_rookie_draft %}
           <form method="get" id="available-player-filters" class="mb-3 flex flex-wrap items-center gap-2">
             <span class="text-sm font-medium text-gray-700">Positions</span>
@@ -215,6 +222,7 @@
             {% endfor %}
             <input type="hidden" name="sort_by" value="{{ sort_by }}">
             <input type="hidden" name="sort_dir" value="{{ sort_dir }}">
+            {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
           </form>
           {% endif %}
           
@@ -229,6 +237,7 @@
             <table class="min-w-full text-xs">
               <thead class="bg-gray-200 sticky top-0">
                 <tr class="text-left">
+                  {% if user_team and not draft.completed %}<th class="p-2"><span class="sr-only">Favorite</span></th>{% endif %}
                   {% if is_rookie_draft %}
                   <th class="p-2">Entry Pick</th>
                   <th class="p-2">Name</th>
@@ -262,6 +271,9 @@
               <tbody>
                 {% for player in available_players %}
                 <tr class="border-b hover:bg-gray-50">
+                  {% if user_team and not draft.completed %}
+                  <td class="p-2"><button type="button" class="favorite-player text-lg leading-none {% if player.id in favorite_player_ids %}text-amber-500{% else %}text-gray-400{% endif %}" data-url="{% if is_rookie_draft %}{% url 'draft_favorite' 'rookie' draft.id player.id %}{% else %}{% url 'draft_favorite' 'regular' draft.id player.id %}{% endif %}" aria-pressed="{% if player.id in favorite_player_ids %}true{% else %}false{% endif %}" aria-label="{% if player.id in favorite_player_ids %}Remove {{ player.first_name }} {{ player.last_name }} from favorites{% else %}Add {{ player.first_name }} {{ player.last_name }} to favorites{% endif %}" title="Toggle favorite">{% if player.id in favorite_player_ids %}&#9733;{% else %}&#9734;{% endif %}</button></td>
+                  {% endif %}
                   {% if is_rookie_draft %}
                   <td class="p-2 font-semibold">#{{ player.entry_draft_pick }}</td>
                   <td class="p-2"><button type="button" onclick="openPlayerDetails({{ player.id }})" class="font-semibold text-blue-700 hover:text-blue-900 hover:underline">{{ player.first_name }} {{ player.last_name }}</button>{% if player.is_rookie and player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}</td>
@@ -309,6 +321,8 @@
                   </td>
                   {% endif %}
                 </tr>
+                {% empty %}
+                <tr><td colspan="9" class="p-3 text-center text-gray-500">No available players match these filters.</td></tr>
                 {% endfor %}
               </tbody>
             </table>
@@ -419,7 +433,7 @@
     </div>
     {% if team_preview.overflow_picks %}
     <div class="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-      <strong>Additional picks:</strong>
+      <strong>Position is full, I suggest selecting a different position.</strong>
       {% for pick in team_preview.overflow_picks %}{{ pick.player.first_name }} {{ pick.player.last_name }}{% if not forloop.last %}, {% endif %}{% endfor %}
     </div>
     {% endif %}
@@ -469,6 +483,7 @@
       <h2 id="player-details-name" class="text-2xl font-semibold">Player details</h2>
       <span id="player-details-rookie" class="hidden rounded bg-yellow-400 px-2 py-1 text-xs font-bold text-yellow-900">ROOKIE</span>
       <span id="player-details-ir" class="hidden rounded bg-red-500 px-2 py-1 text-xs font-bold text-white">IR</span>
+      <span id="player-details-retired" class="hidden rounded bg-gray-700 px-2 py-1 text-xs font-bold text-white">RET</span>
     </div>
     <button type="button" onclick="document.getElementById('player-details-modal').close()" class="text-2xl leading-none text-gray-500 hover:text-gray-800" aria-label="Close player details">&times;</button>
   </div>
@@ -597,6 +612,7 @@ function openPlayerDetails(playerId, season = '', activeTab = 'info') {
       document.getElementById('player-details-header').className = `${playerDetailColor(data.player.position)} flex items-center justify-between px-6 py-4`;
       document.getElementById('player-details-rookie').classList.toggle('hidden', !data.player.is_current_rookie);
       document.getElementById('player-details-ir').classList.toggle('hidden', !data.player.is_on_ir);
+      document.getElementById('player-details-retired').classList.toggle('hidden', !data.player.is_retired);
       const seasonSelector = document.getElementById('player-details-season');
       seasonSelector.innerHTML = '';
       data.available_seasons.forEach(year => seasonSelector.add(new Option(year, year, false, year === data.selected_season)));
@@ -671,6 +687,42 @@ document.addEventListener('keydown', function(e) {
 {% endif %}
 
 <script>
+const favoritesFilter = document.getElementById('favorites-filter');
+if (favoritesFilter) {
+  favoritesFilter.addEventListener('click', () => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('favorites') === '1') params.delete('favorites');
+    else params.set('favorites', '1');
+    window.location.search = params.toString();
+  });
+}
+document.querySelectorAll('.favorite-player').forEach(button => {
+  button.addEventListener('click', async () => {
+    const favorite = button.getAttribute('aria-pressed') !== 'true';
+    button.disabled = true;
+    try {
+      const response = await fetch(button.dataset.url, {
+        method: 'POST',
+        headers: {'X-CSRFToken': document.querySelector('#favorite-csrf input[name="csrfmiddlewaretoken"]').value, 'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({favorite: favorite ? '1' : '0'})
+      });
+      if (!response.ok) throw new Error('Unable to update favorite');
+      const result = await response.json();
+      button.setAttribute('aria-pressed', String(result.favorite));
+      button.textContent = result.favorite ? '\u2605' : '\u2606';
+      button.classList.toggle('text-amber-500', result.favorite);
+      button.classList.toggle('text-gray-400', !result.favorite);
+      const playerName = button.closest('tr').querySelector('[onclick^="openPlayerDetails"]').textContent.trim();
+      button.setAttribute('aria-label', `${result.favorite ? 'Remove' : 'Add'} ${playerName} ${result.favorite ? 'from' : 'to'} favorites`);
+      if (!result.favorite && new URLSearchParams(window.location.search).get('favorites') === '1') button.closest('tr').remove();
+    } catch (error) {
+      alert('Unable to update your favorite. Please try again.');
+    } finally {
+      button.disabled = false;
+    }
+  });
+});
+
 function sortTable(column) {
   const urlParams = new URLSearchParams(window.location.search);
   const currentSort = urlParams.get('sort_by');

@@ -1,14 +1,14 @@
 {% extends "web/base.html" %}
-{% load custom_filters %}
+{% load custom_filters team_utils %}
 {% block title %}{{ team.name }} — Team — NLL Fantasy{% endblock %}
 {% block content %}
   <form id="csrf-token-form" class="hidden" aria-hidden="true">{% csrf_token %}</form>
   <div class="container p-2 mx-auto rounded-md sm:p-4 dark:text-gray-800 dark:bg-gray-50">
     <div class="flex items-center justify-between mb-3">
       <div>
-        <h2 class="text-2xl font-semibold leading-tight">{{ team.name }}</h2>
+        <div class="flex items-center gap-3">{% team_avatar team "medium" %}<h2 class="text-2xl font-semibold leading-tight">{{ team.name }}</h2></div>
         <p class="text-sm text-gray-600">Manage your fantasy roster</p>
-        <p class="text-xs text-gray-500">League: {{ league.name }}</p>
+        <p class="text-xs text-gray-500">League: {{ league.name }}{% if team.owner.user %} &middot; User: {{ team.owner.user.username }}{% endif %}</p>
       </div>
       <div class="flex gap-3">
         {% if user_owns_team %}
@@ -392,6 +392,7 @@
                     <div class="text-left flex-1">
                       <div class="font-semibold truncate flex items-center gap-1.5">
                         <span class="cursor-pointer hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }}, '{{ slot.player.first_name }} {{ slot.player.last_name }}')">{{ slot.player.last_name }}, {{ slot.player.first_name }}</span>{% if slot.player.is_rookie and slot.player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                        {% include "web/components/retired_badge.html" with player=slot.player %}
                         {% if slot.player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                         {% if slot.is_off_roster %}<span class="inline-block px-2 py-0.5 bg-red-100 text-red-800 text-xs font-bold rounded whitespace-nowrap">OFF ROSTER</span>{% endif %}
                         {% if slot.player.position == 'O' %}
@@ -439,6 +440,7 @@
                     <div class="text-left flex-1">
                       <div class="font-semibold truncate flex items-center gap-1.5">
                         <span class="cursor-pointer hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }}, '{{ slot.player.first_name }} {{ slot.player.last_name }}')">{{ slot.player.last_name }}, {{ slot.player.first_name }}</span>{% if slot.player.is_rookie and slot.player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                        {% include "web/components/retired_badge.html" with player=slot.player %}
                         {% if slot.player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                         {% if slot.is_off_roster %}<span class="inline-block px-2 py-0.5 bg-red-100 text-red-800 text-xs font-bold rounded whitespace-nowrap">OFF ROSTER</span>{% endif %}
                         {% if slot.player.position == 'O' %}
@@ -486,6 +488,7 @@
                     <div class="text-left flex-1">
                       <div class="font-semibold truncate flex items-center gap-1.5">
                         <span class="cursor-pointer hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }}, '{{ slot.player.first_name }} {{ slot.player.last_name }}')">{{ slot.player.last_name }}, {{ slot.player.first_name }}</span>{% if slot.player.is_rookie and slot.player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                        {% include "web/components/retired_badge.html" with player=slot.player %}
                         {% if slot.player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                         {% if slot.is_off_roster %}<span class="inline-block px-2 py-0.5 bg-red-100 text-red-800 text-xs font-bold rounded whitespace-nowrap">OFF ROSTER</span>{% endif %}
                         {% if slot.player.position == 'O' %}
@@ -554,6 +557,7 @@
                 <div class="text-left flex-1">
                   <div class="font-semibold truncate flex items-center gap-1.5">
                     <span class="cursor-pointer hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }}, '{{ slot.player.first_name }} {{ slot.player.last_name }}')">{{ slot.player.last_name }}, {{ slot.player.first_name }}</span>{% if slot.player.is_rookie and slot.player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                    {% include "web/components/retired_badge.html" with player=slot.player %}
                     {% if slot.player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                     {% if slot.is_off_roster %}<span class="inline-block px-2 py-0.5 bg-red-100 text-red-800 text-xs font-bold rounded whitespace-nowrap">OFF ROSTER</span>{% endif %}
                     {% if slot.player.position == 'O' %}
@@ -611,6 +615,7 @@
                 <div class="text-left flex-1">
                   <div class="font-semibold truncate flex items-center gap-1.5">
                     <span class="cursor-pointer hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ slot.player.id }}, '{{ slot.player.first_name }} {{ slot.player.last_name }}')">{{ slot.player.last_name }}, {{ slot.player.first_name }}</span>{% if slot.player.is_rookie and slot.player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                    {% include "web/components/retired_badge.html" with player=slot.player %}
                     {% if slot.player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                     {% if slot.is_off_roster %}<span class="inline-block px-2 py-0.5 bg-red-100 text-red-800 text-xs font-bold rounded whitespace-nowrap">OFF ROSTER</span>{% endif %}
                     {% if slot.player.position == 'O' %}
@@ -657,6 +662,7 @@
                 <div class="text-left">
                   <div class="font-semibold truncate">
                     <span class="cursor-pointer hover:text-blue-600 hover:underline" onclick="showPlayerModal({{ taxi_entry.player.id }}, '{{ taxi_entry.player.first_name }} {{ taxi_entry.player.last_name }}')">{{ taxi_entry.player.last_name }}, {{ taxi_entry.player.first_name }}</span>{% if taxi_entry.player.is_rookie and taxi_entry.player.rookie_season == league.season %}<span class="ml-1 inline-flex size-4 items-center justify-center rounded-full bg-pink-100 text-[10px] font-bold text-pink-800">R</span>{% endif %}
+                    {% include "web/components/retired_badge.html" with player=taxi_entry.player %}
                     {% if taxi_entry.player.is_on_injured_reserve %}<span class="inline-block px-2 py-0.5 bg-red-500 text-white text-xs font-bold rounded whitespace-nowrap">IR</span>{% endif %}
                   </div>
                   {% if taxi_entry.player.nll_team %}<div class="text-gray-600 text-xs"><strong>{{ taxi_entry.player.nll_team }}</strong></div>{% endif %}
@@ -771,6 +777,7 @@
           <h2 class="text-2xl font-semibold" id="playerModalTitle"></h2>
           <span id="playerRookieBadge" class="hidden px-2 py-1 bg-yellow-400 text-yellow-900 text-xs font-bold rounded">ROOKIE</span>
           <span id="playerIRBadge" class="hidden px-2 py-1 bg-red-500 text-white text-xs font-bold rounded">IR</span>
+          <span id="playerRetiredBadge" class="hidden px-2 py-1 bg-gray-700 text-white text-xs font-bold rounded">RET</span>
         </div>
         <button onclick="closePlayerModal()" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
       </div>
@@ -1402,6 +1409,7 @@ function showPlayerModal(playerId, playerName, season = '', activeTab = 'info') 
       
       // Show IR badge if applicable
       const irBadge = document.getElementById('playerIRBadge');
+      document.getElementById('playerRetiredBadge').classList.toggle('hidden', !data.player.is_retired);
       if (data.player.is_on_ir) {
         irBadge.classList.remove('hidden');
       } else {

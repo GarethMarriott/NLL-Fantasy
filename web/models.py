@@ -507,6 +507,21 @@ class Roster(models.Model):
         return f"{self.player} on {self.team.name} ({self.league.name})"
 
 
+class PlayerQuerySet(models.QuerySet):
+    def with_retirement_status(self):
+        from django.db.models import OuterRef, Q, Subquery, Value
+        from django.db.models.functions import Concat
+
+        events = NLLTransaction.objects.filter(
+            Q(player_id=OuterRef('pk')) | Q(
+                player__isnull=True,
+                player_name=Concat(OuterRef('first_name'), Value(' '), OuterRef('last_name')),
+            ),
+            transaction_type__in=['retired', 'signed', 'activated'],
+        ).order_by('-transaction_date', '-scraped_at', '-pk')
+        return self.annotate(_retirement_event=Subquery(events.values('transaction_type')[:1]))
+
+
 class Player(models.Model):
     class Position(models.TextChoices):
         OFFENCE = "O", "Offence"
@@ -599,6 +614,7 @@ class Player(models.Model):
     )
 
     active = models.BooleanField(default=True)
+    objects = PlayerQuerySet.as_manager()
     is_rookie = models.BooleanField(
         default=False,
         help_text="Whether the player is a rookie in the current season"
@@ -628,6 +644,16 @@ class Player(models.Model):
         middle = f" {self.middle_name[0]}." if self.middle_name else ""
         num = f" #{self.number}" if self.number is not None else ""
         return f"{self.last_name}, {self.first_name}{middle}{num}"
+
+    @property
+    def is_retired(self):
+        if not hasattr(self, '_retirement_event'):
+            from django.db.models import Q
+            self._retirement_event = NLLTransaction.objects.filter(
+                Q(player=self) | Q(player__isnull=True, player_name=f'{self.first_name} {self.last_name}'),
+                transaction_type__in=['retired', 'signed', 'activated'],
+            ).order_by('-transaction_date', '-scraped_at', '-pk').values_list('transaction_type', flat=True).first()
+        return self._retirement_event == 'retired'
     
     @property
     def is_on_injured_reserve(self):
@@ -1799,6 +1825,20 @@ class NLLTransaction(models.Model):
     
     def __str__(self) -> str:
         return f"{self.transaction_date} - {self.player_name}: {self.get_transaction_type_display()}"
+
+
+class DraftFavorite(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    player = models.ForeignKey(Player, on_delete=models.CASCADE)
+    draft = models.ForeignKey('Draft', null=True, blank=True, on_delete=models.CASCADE, related_name='favorites')
+    rookie_draft = models.ForeignKey('RookieDraft', null=True, blank=True, on_delete=models.CASCADE, related_name='favorites')
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(models.Q(draft__isnull=False, rookie_draft__isnull=True) | models.Q(draft__isnull=True, rookie_draft__isnull=False)), name='favorite_one_draft'),
+            models.UniqueConstraint(fields=['user', 'player', 'draft'], condition=models.Q(draft__isnull=False), name='unique_regular_draft_favorite'),
+            models.UniqueConstraint(fields=['user', 'player', 'rookie_draft'], condition=models.Q(rookie_draft__isnull=False), name='unique_rookie_draft_favorite'),
+        ]
 
 
 class LeagueHistory(models.Model):
